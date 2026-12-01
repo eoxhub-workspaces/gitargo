@@ -68,10 +68,14 @@ export interface AppConfig {
   enableWorkflows?: boolean;
   enableOgcPackages?: boolean;
   enableApplications?: boolean;
+  enableOperations?: boolean;
+  enableAnalytics?: boolean;
   features?: {
     workflows?: boolean;
     ogcPackages?: boolean;
     applications?: boolean;
+    operations?: boolean;
+    analytics?: boolean;
   };
   profiles: Record<string, JupyterHubProfile>;
   ephemeralVolume: {
@@ -88,6 +92,170 @@ export interface AppConfig {
   allowPublicIngress?: boolean;
   ingress?: any;
   logViewerUrl?: string;
+}
+
+export interface OperationMetricItem {
+  timestamp: number;
+  timestamp_iso: string;
+  namespace: string;
+  pod: string;
+  container: string;
+  status: string;
+  uptime_seconds: number;
+  restart_count: number;
+  error_count: number;
+  is_failing?: boolean;
+  is_crashloop?: boolean;
+  last_restart_time?: string | null;
+  cpu_usage_cores: number;
+  memory_usage_bytes: number;
+  vulnerabilities_critical: number;
+  vulnerabilities_high: number;
+  vulnerabilities_medium: number;
+  vulnerabilities_low: number;
+  image_version?: string;
+  is_ready?: boolean;
+  avg_response_time_ms?: number;
+  egress_bytes?: number;
+}
+
+export interface CertificateHealthItem {
+  name: string;
+  subject: string;
+  issuer: string;
+  validTo: string;
+  daysRemaining: number;
+  isExpiringSoon: boolean;
+  isExpired: boolean;
+}
+
+export interface ResourceSpikeItem {
+  resource: string;
+  current: number;
+  baseline: number;
+  ratio: number;
+  message: string;
+}
+
+export interface OperationsDailyHistoryItem {
+  date: string;
+  label: string;
+  activePods: number;
+  errorCount: number;
+  restartCount: number;
+  cpuCores: number;
+  memoryMb: number;
+  avgResponseTimeMs?: number;
+  unreadyContainers?: number;
+  podImages?: Record<string, string>;
+  totalEgressBytes?: number;
+  podEgress?: Record<string, number>;
+  vulnerabilities: {
+    critical: number;
+    high: number;
+    medium: number;
+    low: number;
+  };
+  source: string;
+}
+
+export interface OperationsTelemetryResponse {
+  summary: {
+    totalPods: number;
+    runningPods: number;
+    failingPods?: number;
+    crashLoopingPods?: number;
+    totalRestarts: number;
+    totalErrors: number;
+    vulnerabilities: {
+      critical: number;
+      high: number;
+      medium: number;
+      low: number;
+    };
+    cpuUsageCores: number;
+    memoryUsageBytes: number;
+  };
+  items: OperationMetricItem[];
+  certificates?: CertificateHealthItem[];
+  resourceSpikes?: ResourceSpikeItem[];
+  trends?: {
+    hourlyLogErrors: {
+      points: Array<{ time: string; timestamp: number; [podName: string]: any }>;
+      pods: string[];
+    };
+    latencyTrend?: {
+      points: Array<{ time: string; timestamp: number; avgLatency?: number; [serviceName: string]: any }>;
+      services: string[];
+    };
+    egressTrend?: {
+      points: Array<{ time: string; timestamp: number; totalEgressBytes?: number; [workload: string]: any }>;
+      workloads: string[];
+    };
+    dailyHistory: OperationsDailyHistoryItem[];
+  };
+  coldStorage?: {
+    enabled: boolean;
+    bucket: string | null;
+  };
+  timestamp: string;
+}
+
+export interface OperationsReportResponse {
+  markdown: string;
+  metadata: {
+    quarter: string;
+    generatedAt: string;
+    namespace: string;
+    healthStatus: string;
+    availabilityPercent: string;
+    totalPods: number;
+    failingPodsCount: number;
+    expiringCertsCount: number;
+    criticalVulnsCount: number;
+  };
+}
+
+export interface ClearColdStorageResponse {
+  success: boolean;
+  coldStorageConfigured?: boolean;
+  reason?: string;
+  deletedCount: number;
+  rearchived: boolean;
+  rearchiveResult?: any;
+}
+
+export interface AnalyticsMetricItem {
+  timestamp: number;
+  timestamp_iso: string;
+  namespace: string;
+  app_type: string;
+  endpoint: string;
+  method: string;
+  status_code: number;
+  request_count: number;
+  event_category: string;
+  event_action: string;
+  event_name: string;
+  details_json: string;
+}
+
+export interface AnalyticsTelemetryResponse {
+  summary: {
+    totalRequests: number;
+    activeApps: number;
+    byAppType: Record<string, {
+      app_type: string;
+      total_requests: number;
+      endpoints: Record<string, number>;
+    }>;
+  };
+  items: AnalyticsMetricItem[];
+  coldStorage?: {
+    enabled: boolean;
+    bucket: string | null;
+  };
+  timestamp: string;
 }
 
 export interface WorkflowExecution {

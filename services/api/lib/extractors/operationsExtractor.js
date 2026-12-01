@@ -1,0 +1,402 @@
+const crypto = require('crypto');
+const { queryPrometheus, parsePrometheusValue, extractRouterServiceName } = require('../prometheusService');
+const { getPodLogErrorsForDay } = require('../lokiService');
+
+/**
+ * Extracts ingress TLS certificate expiration details from Kubernetes secrets.
+ */
+async function extractCertificateHealth(namespace, options = {}) {
+  const { coreV1Api = null } = options;
+  const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const certificates = [];
+  const now = Date.now();
+
+  if (coreV1Api) {
+    try {
+      const secretsRes = await coreV1Api.listNamespacedSecret({ namespace: targetNamespace });
+      const secrets = secretsRes.body?.items || secretsRes.items || [];
+      for (const secret of secrets) {
+        if (secret.type === 'kubernetes.io/tls' && secret.data?.['tls.crt']) {
+          try {
+            const certPem = Buffer.from(secret.data['tls.crt'], 'base64').toString('utf-8');
+            const x509 = new crypto.X509Certificate(certPem);
+            const validTo = new Date(x509.validTo);
+            const daysRemaining = Math.round((validTo.getTime() - now) / (1000 * 60 * 60 * 24));
+
+            certificates.push({
+              name: secret.metadata?.name,
+              subject: x509.subject,
+              issuer: x509.issuer,
+              validTo: validTo.toISOString(),
+              daysRemaining,
+              isExpiringSoon: daysRemaining <= 14,
+              isExpired: daysRemaining <= 0
+            });
+          } catch (certErr) {
+            console.warn(`[OPERATIONS] Failed to parse cert for secret ${secret.metadata?.name}:`, certErr.message);
+          }
+        }
+      }
+    } catch (err) {
+      console.warn(`[OPERATIONS] Could not list secrets in namespace ${targetNamespace}:`, err.message);
+    }
+  }
+
+  return certificates;
+}
+
+/**
+ * Extracts operations metrics (pod status, uptime, restarts, cpu, memory, vulnerabilities, errors)
+ * for a given namespace and time window.
+ */
+async function extractOperationsMetrics(namespace, options = {}) {
+  const {
+    coreV1Api = null,
+    customObjectsApi = null,
+    time = null
+  } = options;
+
+  const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const now = Date.now();
+  const isHistorical = time !== null && time !== undefined;
+  const targetTimeMs = isHistorical ? Number(time) * 1000 : now;
+  const timestampIso = new Date(targetTimeMs).toISOString();
+
+  // 1. Fetch Pods from K8s if available
+  let pods = [];
+  if (coreV1Api) {
+    try {
+      const res = await coreV1Api.listNamespacedPod({ namespace: targetNamespace });
+      pods = res.body?.items || res.items || [];
+      // If querying historical time, only include pods that were already alive at that time
+      if (isHistorical && pods.length > 0) {
+        pods = pods.filter(pod => {
+          if (!pod.status?.startTime) return false;
+          return new Date(pod.status.startTime).getTime() <= targetTimeMs;
+        });
+      }
+    } catch (err) {
+      console.warn(`[OPERATIONS] Could not list pods in namespace ${targetNamespace}:`, err.message);
+    }
+  }
+
+  // 2. Fetch Vulnerability Reports from K8s if available
+  const vulnsByContainer = {};
+  if (customObjectsApi) {
+    try {
+      const trivyRes = await customObjectsApi.listNamespacedCustomObject({
+        group: "aquasecurity.github.io",
+        version: "v1alpha1",
+        namespace: targetNamespace,
+        plural: "vulnerabilityreports"
+      });
+      const items = trivyRes.body?.items || trivyRes.items || [];
+      for (const item of items) {
+        // If historical, only include vulnerability reports that existed at that date
+        if (isHistorical && item.metadata?.creationTimestamp) {
+          if (new Date(item.metadata.creationTimestamp).getTime() > targetTimeMs) {
+            continue;
+          }
+        }
+        const cName = item.metadata?.labels?.['trivy-operator.container.name'];
+        if (cName) {
+          const summary = item.report?.summary || {};
+          vulnsByContainer[cName] = {
+            critical: summary.criticalCount || 0,
+            high: summary.highCount || 0,
+            medium: summary.mediumCount || 0,
+            low: summary.lowCount || 0
+          };
+        }
+      }
+    } catch (err) {
+      // Trivy might not be installed or no reports
+    }
+  }
+
+  // 3. Query Loki for log errors that occurred in the 24h window for this day
+  let podLogErrors = {};
+  try {
+    podLogErrors = await getPodLogErrorsForDay(targetNamespace, targetTimeMs);
+  } catch (err) {
+    // Loki log errors query optional
+  }
+
+  // 4. Query Traefik router and service latency across services using 1d window to capture daily response times
+  const serviceLatencies = {};
+  try {
+    const latWindow = '1d';
+    // 1. Primary: Traefik router metrics (granular per Ingress/service rule)
+    const rSumQuery = `sum by (router) (increase(traefik_router_request_duration_seconds_sum[${latWindow}]))`;
+    const rCountQuery = `sum by (router) (increase(traefik_router_request_duration_seconds_count[${latWindow}]))`;
+    const [rSumData, rCountData] = await Promise.all([
+      queryPrometheus(rSumQuery, time),
+      queryPrometheus(rCountQuery, time)
+    ]);
+
+    if (rSumData?.result && rCountData?.result && rCountData.result.length > 0) {
+      const countsByRouter = {};
+      for (const r of rCountData.result) {
+        const routerName = r.metric?.router;
+        if (routerName) countsByRouter[routerName] = parsePrometheusValue({ result: [r] });
+      }
+
+      for (const r of rSumData.result) {
+        const routerName = r.metric?.router;
+        if (!routerName) continue;
+        const sumSec = parsePrometheusValue({ result: [r] });
+        const count = countsByRouter[routerName] || 0;
+        if (count > 0 && sumSec > 0) {
+          const cleanService = extractRouterServiceName(routerName, targetNamespace);
+          const ms = Number(((sumSec / count) * 1000).toFixed(1));
+          if (cleanService) {
+            serviceLatencies[cleanService] = ms;
+          }
+        }
+      }
+    }
+
+    // 2. Fallback: Traefik service metrics
+    if (Object.keys(serviceLatencies).length === 0) {
+      const sumQuery = `sum by (service) (increase(traefik_service_request_duration_seconds_sum[${latWindow}]))`;
+      const countQuery = `sum by (service) (increase(traefik_service_request_duration_seconds_count[${latWindow}]))`;
+      const [sData, cData] = await Promise.all([
+        queryPrometheus(sumQuery, time),
+        queryPrometheus(countQuery, time)
+      ]);
+
+      if (sData?.result && cData?.result) {
+        const countsByService = {};
+        for (const r of cData.result) {
+          const s = r.metric?.service;
+          if (s) countsByService[s] = parsePrometheusValue({ result: [r] });
+        }
+
+        for (const r of sData.result) {
+          const s = r.metric?.service;
+          if (!s || /^traefik(?:@|$)/i.test(s) || /^api@internal$/i.test(s)) continue;
+          const sumSec = parsePrometheusValue({ result: [r] });
+          const count = countsByService[s] || 0;
+          if (count > 0 && sumSec > 0) {
+            let clean = s.split('@')[0].replace(/-\d+$/, '').replace(/-(?:service|svc)$/i, '');
+            clean = clean.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '').replace(/-[a-z0-9]{5}$/i, '');
+            const ms = Number(((sumSec / count) * 1000).toFixed(1));
+            serviceLatencies[clean] = ms;
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.debug('[OPERATIONS] Could not fetch Traefik service latencies:', err.message);
+  }
+
+  // 5. Query NetObserv eBPF external egress traffic by workload for target namespace
+  const workloadEgress = {};
+  try {
+    const egressWindow = isHistorical ? '1d' : '1d';
+    // Match NetObserv external egress by workload for target namespace
+    const egressQuery = `sum by (SrcK8S_OwnerName) (increase(netobserv_cluster_external_egress_by_workload_bytes_total{SrcK8S_Namespace="${targetNamespace}"}[${egressWindow}]))`;
+    const egressData = await queryPrometheus(egressQuery, time);
+    if (egressData?.result && Array.isArray(egressData.result) && egressData.result.length > 0) {
+      for (const r of egressData.result) {
+        const owner = r.metric?.SrcK8S_OwnerName;
+        if (owner) {
+          workloadEgress[owner] = Math.round(parsePrometheusValue({ result: [r] }));
+        }
+      }
+    } else {
+      // Fallback: try cAdvisor network transmit bytes if NetObserv has no namespace records
+      const cadvisorQuery = `sum by (pod) (increase(container_network_transmit_bytes_total{namespace="${targetNamespace}"}[${egressWindow}]))`;
+      const cadvisorData = await queryPrometheus(cadvisorQuery, time);
+      if (cadvisorData?.result && Array.isArray(cadvisorData.result)) {
+        for (const r of cadvisorData.result) {
+          const p = r.metric?.pod;
+          if (p) {
+            workloadEgress[p] = Math.round(parsePrometheusValue({ result: [r] }));
+          }
+        }
+      }
+    }
+  } catch (err) {
+    console.debug('[OPERATIONS] Could not fetch external egress metrics:', err.message);
+  }
+
+  // 6. Query Prometheus for CPU, Memory, and Error/Restart rates
+  const records = [];
+
+  if (pods.length > 0) {
+    for (const pod of pods) {
+      const podName = pod.metadata?.name;
+      if (!podName || podName === 'unknown') continue;
+      const phase = pod.status?.phase || 'Unknown';
+      const startTime = pod.status?.startTime ? new Date(pod.status.startTime).getTime() : targetTimeMs;
+      const uptimeSeconds = Math.max(0, Math.floor((targetTimeMs - startTime) / 1000));
+
+      const containerStatuses = pod.status?.containerStatuses || [{ name: 'main', restartCount: 0 }];
+
+      for (const cs of containerStatuses) {
+        const cName = cs.name || 'main';
+        let restartCount = cs.restartCount || 0;
+        const vuln = vulnsByContainer[cName] || { critical: 0, high: 0, medium: 0, low: 0 };
+
+        // Query Prometheus for container CPU
+        const cpuQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}[5m]))`;
+        const cpuData = await queryPrometheus(cpuQuery, time);
+        const cpuCores = parsePrometheusValue(cpuData);
+
+        // Query Prometheus for container Memory
+        const memQuery = `sum(container_memory_working_set_bytes{namespace="${targetNamespace}",pod="${podName}",container="${cName}"})`;
+        const memData = await queryPrometheus(memQuery, time);
+        const memBytes = parsePrometheusValue(memData);
+
+        // Map response latency from serviceLatencies for running pods only
+        let responseTimeMs = 0;
+        const cleanPod = podName.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '').replace(/-[a-z0-9]{5}$/i, '');
+        if (phase === 'Running') {
+          for (const [sKey, ms] of Object.entries(serviceLatencies)) {
+            if (cleanPod.includes(sKey) || sKey.includes(cleanPod)) {
+              responseTimeMs = ms;
+              break;
+            }
+          }
+        }
+
+        // Map external egress bytes for this pod/workload
+        let podEgressBytes = workloadEgress[podName] || workloadEgress[cleanPod] || 0;
+        if (!podEgressBytes) {
+          for (const [wOwner, b] of Object.entries(workloadEgress)) {
+            if (cleanPod.includes(wOwner) || wOwner.includes(cleanPod)) {
+              podEgressBytes = b;
+              break;
+            }
+          }
+        }
+
+        const imageVersion = cs.image || 'unknown';
+        const isReady = Boolean(cs.ready);
+        const podErrors = podLogErrors[podName] || 0;
+        let activeErrorCount = 0;
+        let isCrashLoop = false;
+        let isCurrentlyFailing = false;
+        let lastFinishedAt = cs.lastState?.terminated?.finishedAt || null;
+
+        if (isHistorical) {
+          // For historical dates, query Prometheus for restarts that occurred during that specific 1d window
+          const restartsQuery = `sum(increase(kube_pod_container_status_restarts_total{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}[1d]))`;
+          const restartsData = await queryPrometheus(restartsQuery, time);
+          const dayRestarts = Math.round(parsePrometheusValue(restartsData) || 0);
+          restartCount = dayRestarts;
+          activeErrorCount = podErrors > 0 ? podErrors : (dayRestarts > 0 ? 1 : 0);
+          isCurrentlyFailing = dayRestarts > 0 || podErrors > 0;
+        } else {
+          // Live evaluation
+          const waitingReason = cs.state?.waiting?.reason || '';
+          isCrashLoop = waitingReason === 'CrashLoopBackOff';
+          const isWaitingError = ['Error', 'ImagePullBackOff', 'ErrImagePull', 'CreateContainerConfigError'].includes(waitingReason);
+
+          let isRecentCrash = false;
+          if (lastFinishedAt) {
+            const finishedMs = new Date(lastFinishedAt).getTime();
+            const exitCode = cs.lastState?.terminated?.exitCode;
+            if (exitCode !== 0 && now - finishedMs < 15 * 60 * 1000) {
+              isRecentCrash = true;
+            }
+          }
+
+          const isTerminalSuccess = phase === 'Succeeded' || phase === 'Completed';
+          isCurrentlyFailing = isCrashLoop || isWaitingError || isRecentCrash || (!isTerminalSuccess && phase !== 'Running');
+          activeErrorCount = podErrors > 0 ? podErrors : (isCurrentlyFailing ? 1 : 0);
+        }
+
+        records.push({
+          timestamp: targetTimeMs,
+          timestamp_iso: timestampIso,
+          namespace: targetNamespace,
+          pod: podName,
+          container: cName,
+          status: phase,
+          uptime_seconds: Number(uptimeSeconds),
+          restart_count: Number(restartCount),
+          error_count: Number(activeErrorCount),
+          is_failing: Boolean(isCurrentlyFailing),
+          is_crashloop: Boolean(isCrashLoop),
+          last_restart_time: lastFinishedAt,
+          cpu_usage_cores: Number(cpuCores || 0),
+          memory_usage_bytes: Number(memBytes || 0),
+          vulnerabilities_critical: Number(vuln.critical),
+          vulnerabilities_high: Number(vuln.high),
+          vulnerabilities_medium: Number(vuln.medium),
+          vulnerabilities_low: Number(vuln.low),
+          image_version: String(imageVersion),
+          is_ready: Boolean(isReady),
+          avg_response_time_ms: Number(responseTimeMs),
+          egress_bytes: Number(podEgressBytes || 0)
+        });
+      }
+    }
+  } else if (!isHistorical) {
+    // If no pods returned from K8s API directly, create an aggregated placeholder/namespace record
+    records.push({
+      timestamp: now,
+      timestamp_iso: timestampIso,
+      namespace: targetNamespace,
+      pod: 'workspace-aggregate',
+      container: 'all',
+      status: 'Active',
+      uptime_seconds: 0,
+      restart_count: 0,
+      error_count: 0,
+      is_failing: false,
+      is_crashloop: false,
+      last_restart_time: null,
+      cpu_usage_cores: 0,
+      memory_usage_bytes: 0,
+      vulnerabilities_critical: 0,
+      vulnerabilities_high: 0,
+      vulnerabilities_medium: 0,
+      vulnerabilities_low: 0,
+      image_version: 'unknown',
+      is_ready: true,
+      avg_response_time_ms: 0,
+      egress_bytes: 0
+    });
+  }
+
+  // Preserve any pods that logged errors in Loki during this window but were not in active K8s pods
+  const coveredPods = new Set(records.map(r => r.pod));
+  for (const [errPod, count] of Object.entries(podLogErrors)) {
+    if (errPod && errPod !== 'unknown' && !coveredPods.has(errPod) && count > 0) {
+      records.push({
+        timestamp: targetTimeMs,
+        timestamp_iso: timestampIso,
+        namespace: targetNamespace,
+        pod: errPod,
+        container: 'main',
+        status: 'Terminated',
+        uptime_seconds: 0,
+        restart_count: 0,
+        error_count: Number(count),
+        is_failing: true,
+        is_crashloop: false,
+        last_restart_time: null,
+        cpu_usage_cores: 0,
+        memory_usage_bytes: 0,
+        vulnerabilities_critical: 0,
+        vulnerabilities_high: 0,
+        vulnerabilities_medium: 0,
+        vulnerabilities_low: 0,
+        image_version: 'unknown',
+        is_ready: false,
+        avg_response_time_ms: 0,
+        egress_bytes: 0
+      });
+    }
+  }
+
+  return records;
+}
+
+module.exports = {
+  extractOperationsMetrics,
+  extractCertificateHealth
+};

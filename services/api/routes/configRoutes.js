@@ -14,6 +14,8 @@ function createConfigRouter(ctx) {
     ENABLE_WORKFLOWS,
     ENABLE_OGC_PACKAGES,
     ENABLE_APPLICATIONS,
+    ENABLE_OPERATIONS,
+    ENABLE_ANALYTICS,
     ALLOW_PUBLIC_INGRESS,
     MULTI_TENANT_MODE,
     JUPYTERHUB_PVC_NAME,
@@ -124,10 +126,14 @@ router.get("/config", (req, res) => {
     enableWorkflows: ENABLE_WORKFLOWS,
     enableOgcPackages: ENABLE_OGC_PACKAGES,
     enableApplications: ENABLE_APPLICATIONS,
+    enableOperations: ENABLE_OPERATIONS,
+    enableAnalytics: ENABLE_ANALYTICS,
     features: {
       workflows: ENABLE_WORKFLOWS,
       ogcPackages: ENABLE_OGC_PACKAGES,
-      applications: ENABLE_APPLICATIONS
+      applications: ENABLE_APPLICATIONS,
+      operations: ENABLE_OPERATIONS,
+      analytics: ENABLE_ANALYTICS
     },
     allowPublicIngress: ALLOW_PUBLIC_INGRESS,
     ingress: ingressClusterConfig,

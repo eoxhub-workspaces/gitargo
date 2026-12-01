@@ -3,7 +3,9 @@ import { Link, useLocation } from "react-router-dom";
 import {
   ClipboardDocumentListIcon,
   PlayIcon,
-  ChartBarIcon
+  ChartBarIcon,
+  ServerStackIcon,
+  ChartPieIcon
 } from "@heroicons/react/24/outline";
 import { getConfig, AppConfig } from "../utils/api";
 
@@ -16,6 +18,8 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isResources = location.pathname.startsWith("/resources");
   const isPackages = location.pathname.startsWith("/packages");
   const isApplications = location.pathname.startsWith("/applications");
+  const isOperations = location.pathname.startsWith("/operations");
+  const isAnalytics = location.pathname.startsWith("/analytics");
 
   const isApplicationsDeployment =
     window.BASE_PATH?.includes("gitargo-applications") ||
@@ -33,6 +37,8 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const enableWorkflows =
     config?.enableWorkflows ??
     (!isApplicationsDeployment && !isPackagesDeployment);
+  const enableOperations = config?.enableOperations ?? config?.features?.operations ?? false;
+  const enableAnalytics = config?.enableAnalytics ?? config?.features?.analytics ?? false;
 
   // Hide top header when in standalone deployment or when navigating standalone views
   const hideHeader =
@@ -40,7 +46,7 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     isPackages ||
     isApplicationsDeployment ||
     isPackagesDeployment ||
-    (!enableWorkflows && !enableOgcPackages && !enableApplications);
+    (!enableWorkflows && !enableOgcPackages && !enableApplications && !enableOperations && !enableAnalytics);
 
   useEffect(() => {
     getConfig()
@@ -99,6 +105,32 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     >
                       <ChartBarIcon className="h-5 w-5 mr-2" />
                       Resources Dashboard
+                    </Link>
+                  )}
+                  {enableOperations && (
+                    <Link
+                      to="/operations"
+                      className={`${
+                        isOperations
+                          ? "border-[#004170] text-gray-900"
+                          : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700"
+                      } inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium transition-all`}
+                    >
+                      <ServerStackIcon className="h-5 w-5 mr-2" />
+                      Operations
+                    </Link>
+                  )}
+                  {enableAnalytics && (
+                    <Link
+                      to="/analytics"
+                      className={`${
+                        isAnalytics
+                          ? "border-[#004170] text-gray-900"
+                          : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700"
+                      } inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium transition-all`}
+                    >
+                      <ChartPieIcon className="h-5 w-5 mr-2" />
+                      Analytics
                     </Link>
                   )}
                 </div>

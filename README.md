@@ -7,6 +7,9 @@ As optional experimental feature it also has canvas rendering, for visual workfl
 ## Features
 
 - **Workflow Browser**: List and search all workflow definitions in your repository.
+- **Operations Dashboard**: Real-time operational telemetry tracking pod health, error rates, restart loops, resource footprint (CPU/RAM), and Trivy security vulnerabilities.
+- **Workspace Analytics Dashboard**: Usage analytics for workspace applications (such as eoAPI STAC, TiTiler, TiPg, and Matomo SPAs) tracking endpoint accesses and user events.
+- **Cold Parquet Storage & Resilient Archiver**: Scheduled internal worker archiving hot telemetry into Hive-partitioned Parquet files in S3 with a 10-day backfill window, fully compatible with Grafana Parquet datasources.
 - **Application Deployment Management**: Create, edit, and manage microservices (Deployments, Services, and Ingresses) directly via Git commits with strict workspace security.
 - **Workflow Monitoring**: Live tracking of Argo Workflow executions.
 - **Resources Dashboard**: Monitor chronological CPU (core-minutes), memory, storage, and GPU consumption per workflow run with high-precision tooltip formatting.
@@ -74,6 +77,11 @@ The easiest way to run the service is using Docker.
 | `ARGO_SERVICE_ACCOUNT` | Recommended default service account to check and set. | `default` |
 | `ARGO_PROFILES` | JSON string defining resource profiles in JupyterHub `kubespawner_override` format. | *(See defaults)* |
 | `ENABLE_APPLICATIONS` | Enable the experimental Application Deployment Management tab. | `false` |
+| `ENABLE_OPERATIONS` | Enable the Operations Dashboard tab (pod health, restarts, CVEs). | `false` |
+| `ENABLE_ANALYTICS` | Enable the Workspace Analytics Dashboard tab (eoAPI STAC/TiTiler/TiPg, Matomo). | `false` |
+| `S3_BUCKET` / `BUCKET_NAME` / `AWS_S3_BUCKET` | Standard S3 bucket for cold Parquet archiving. If unset, hot telemetry functions normally and cold storage is skipped. | *(Optional)* |
+| `TELEMETRY_CRON_SCHEDULE` | Cron pattern for scheduled cold Parquet archiving. | `0 2 * * *` |
+| `TELEMETRY_BACKFILL_DAYS` | Days in the past to inspect and backfill missing Parquet records. | `10` |
 | `GITLAB_APPLICATIONS_PATH` | The subdirectory in the repo containing application folders. | `applications` |
 | `ALLOW_PUBLIC_INGRESS` | Allow creating/editing `ingress.yaml` to expose applications publicly. | `false` |
 | `INGRESS_CLUSTER_CONFIG` | **JSON String**. Simplifies custom ingress class, CORS headers, Traefik middlewares, DNS target, and cert-manager configs per cluster. | *(See schema below)* |
@@ -107,6 +115,33 @@ When `ALLOW_PUBLIC_INGRESS` is enabled, the UI dynamically generates customized,
 When saving a workflow template, the frontend automatically audits the YAML code. If it detects that the service account is missing, or that the file contains node taints/selectors that are not officially supported on the cluster, it pops up a non-intrusive **Configuration Warning** alert:
 * **Review Configuration:** Opens the interactive **Scheduling & Resources** panel where users can see plain-text explanations of what resources/tolerations are, click single-action buttons to apply defaults/clear unsupported keys, or check step-level copy-pasteable YAML examples.
 * **Save Anyway:** Bypasses the warning. Users can also select "Do not warn me again" which automatically writes an ignore annotation to the YAML (`gitargo.eox.at/ignore-warnings`) to keep all subsequent saves silent.
+
+## Operations & Analytics Dashboards
+
+GitArgo includes two dedicated monitoring and observability dashboards, toggleable via environment variables:
+
+1. **Operations Dashboard (`ENABLE_OPERATIONS=true`)**:
+   - Real-time hot telemetry extracted from Prometheus and Loki.
+   - Actionable indicators: Pod running/crashloop states, restart rates, container memory/CPU footprint, and Trivy security vulnerability reports (Critical, High, Medium, Low).
+   - Direct action triggers to inspect crashes or patch CVEs.
+
+2. **Workspace Analytics Dashboard (`ENABLE_ANALYTICS=true`)**:
+   - Application usage tracking across the workspace/namespace.
+   - Built-in tracking for geospatial microservices: **eoAPI STAC** (`/collections`, `/search`), **TiTiler** raster tiling, and **TiPg** vector features.
+   - Integration with Single-Page Applications (SPA) via **Matomo** event tracking.
+   - Request distribution, access counts, and most-trafficked endpoints.
+
+3. **Hot Telemetry & Cold Parquet Archiving**:
+   - **Hot Telemetry**: Always available live in the dashboard, even if no S3 bucket is configured.
+   - **Cold Parquet Storage**: When a standard S3 bucket is configured (`S3_BUCKET` or `BUCKET_NAME`), an internal resilient scheduler automatically packages telemetry into Hive-partitioned Parquet files (`telemetry/{operations|analytics}/year=YYYY/month=MM/day=DD/{type}.parquet`).
+   - **Resilient 10-Day Backfill**: Automatically checks up to 10 days in the past (`TELEMETRY_BACKFILL_DAYS`) and fills in any missing Parquet files if the pod was down or interrupted.
+   - **Grafana Compatible**: Partition paths and Parquet schemas match standard conventions, allowing Grafana to use them as a Parquet data source out of the box.
+
+### Application Plugins & Agent Extensibility
+
+The analytics extraction engine is designed as a modular, extensible plugin architecture:
+- **Developer Guide:** See [`services/api/lib/plugins/README.md`](services/api/lib/plugins/README.md) for code specifications, interface contracts, and concrete examples (Prometheus PromQL, REST APIs, Loki).
+- **AI Agent Prompt Guide:** See [`services/api/lib/plugins/AGENT_PLUGIN_GUIDE.md`](services/api/lib/plugins/AGENT_PLUGIN_GUIDE.md) for a ready-to-use template to instruct an AI coding agent to implement and register a new application plugin automatically.
 
 ## Development
 

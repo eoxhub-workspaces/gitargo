@@ -13,10 +13,18 @@ const PROMETHEUS_CANDIDATES = [
 ].filter(Boolean);
 
 let cachedWorkingPrometheusUrl = null;
+let lastDiscoveryAttempt = 0;
+const DISCOVERY_RETRY_INTERVAL_MS = 60000;
 
 async function discoverPrometheusUrl() {
   if (cachedWorkingPrometheusUrl) return cachedWorkingPrometheusUrl;
   if (process.env.PROMETHEUS_URL) return process.env.PROMETHEUS_URL;
+
+  const now = Date.now();
+  if (now - lastDiscoveryAttempt < DISCOVERY_RETRY_INTERVAL_MS) {
+    return PROMETHEUS_CANDIDATES[0] || 'http://mon-kube-prom-stack-prometheus.core.svc:9090';
+  }
+  lastDiscoveryAttempt = now;
 
   for (const url of PROMETHEUS_CANDIDATES) {
     try {
@@ -56,6 +64,29 @@ async function queryPrometheus(query, time = null) {
   }
 }
 
+async function queryPrometheusRange(query, startTs, endTs, step = '1h') {
+  const baseURL = await discoverPrometheusUrl();
+  try {
+    const params = {
+      query,
+      start: startTs,
+      end: endTs,
+      step
+    };
+    const response = await axios.get(`${baseURL}/api/v1/query_range`, {
+      params,
+      timeout: 5000
+    });
+    if (response.data && response.data.status === 'success') {
+      return response.data.data;
+    }
+    return null;
+  } catch (err) {
+    console.debug(`[PROMETHEUS] Range query failed for "${query}":`, err.message);
+    return null;
+  }
+}
+
 function parsePrometheusValue(data) {
   if (!data || !data.result || data.result.length === 0) return 0;
   const val = data.result[0]?.value?.[1];
@@ -71,6 +102,44 @@ function extractPodSearchPattern(name, username = null) {
     target = target.slice(username.length + 1);
   }
   return target;
+}
+
+function extractRouterServiceName(rawRouter, targetNamespace = null) {
+  if (!rawRouter || rawRouter === 'unknown') return '';
+  let s = rawRouter.split('@')[0];
+  s = s.replace(/^(?:websecure|web)-/, '');
+
+  if (targetNamespace && s.startsWith(`${targetNamespace}-`)) {
+    s = s.slice(targetNamespace.length + 1);
+  }
+
+  if (s.includes('raster')) return 'eoapi-titiler';
+  if (s.includes('vector')) return 'eoapi-tipg';
+  if (s.includes('eoapi')) return 'eoapi-stac';
+  if (s.includes('jupyterhub') || s.includes('jupyter')) return 'jupyterhub';
+  if (s.includes('argo-workflows') || s.includes('argo')) return 'argo-workflows';
+  if (s.includes('vault')) return 'vault';
+  if (s.includes('minio')) return 'minio';
+  if (s.includes('auth')) return 'auth';
+  if (s.includes('monitoring')) return 'monitoring';
+  if (s.includes('gateway')) return 'gateway';
+  if (s.includes('novu')) return 'novu';
+  if (s.includes('workspace-ui')) return 'workspace-ui';
+  if (s.includes('workspace')) return 'workspace';
+
+  const parts = s.split('-');
+  return parts.slice(0, 2).join('-');
+}
+
+function simplifyServiceName(rawService) {
+  if (!rawService || rawService === 'unknown') return '';
+  if (/^traefik(?:@|$)/i.test(rawService) || /^api@internal$/i.test(rawService) || /^noop@/i.test(rawService) || /^prometheus/i.test(rawService)) {
+    return '';
+  }
+  let s = rawService.split('@')[0];
+  s = s.replace(/-\d+$/, '');
+  s = s.replace(/-(?:service|svc)$/i, '');
+  return s;
 }
 
 async function getWorkflowPeakMetrics(namespace, workflowName, startTime, finishTime, stepPod = null, username = null) {
@@ -145,7 +214,10 @@ async function getWorkflowPeakMetrics(namespace, workflowName, startTime, finish
 module.exports = {
   getWorkflowPeakMetrics,
   queryPrometheus,
+  queryPrometheusRange,
   parsePrometheusValue,
   discoverPrometheusUrl,
-  extractPodSearchPattern
+  extractPodSearchPattern,
+  extractRouterServiceName,
+  simplifyServiceName
 };

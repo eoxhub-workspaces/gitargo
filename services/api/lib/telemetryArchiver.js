@@ -1,0 +1,803 @@
+let cron = null;
+try {
+  cron = require('node-cron');
+} catch (e) {
+  // node-cron not installed in container yet; native fallback scheduler will be used
+}
+
+const {
+  S3Client,
+  PutObjectCommand,
+  HeadObjectCommand,
+  GetObjectCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
+  DeleteObjectCommand
+} = require('@aws-sdk/client-s3');
+const { isParquetAvailable, operationsSchema, analyticsSchema, recordsToParquetBuffer } = require('./parquetHelper');
+const { extractOperationsMetrics } = require('./extractors/operationsExtractor');
+const { extractAnalyticsMetrics } = require('./extractors/analyticsExtractor');
+const { getLokiErrorTrends, simplifyPodName } = require('./lokiService');
+const { queryPrometheusRange, extractRouterServiceName } = require('./prometheusService');
+
+function simplifyServiceName(rawService) {
+  if (!rawService || rawService === 'unknown') return '';
+  // Exclude Traefik internal infrastructure endpoints
+  if (/^traefik(?:@|$)/i.test(rawService) || /^api@internal$/i.test(rawService) || /^noop@/i.test(rawService) || /^prometheus/i.test(rawService)) {
+    return '';
+  }
+  let s = rawService.split('@')[0];
+  s = s.replace(/-\d+$/, '');
+  s = s.replace(/-(?:service|svc)$/i, '');
+  return simplifyPodName(s) || s;
+}
+
+// Standard S3 bucket resolution using existing environment variables
+function getTelemetryBucket() {
+  return process.env.S3_BUCKET || process.env.BUCKET_NAME || process.env.AWS_S3_BUCKET || null;
+}
+
+// S3 Client configuration for Telemetry Archiver using standard existing environment variables
+function getTelemetryS3Client() {
+  const endpoint = process.env.S3_ENDPOINT || process.env.AWS_ENDPOINT_URL || process.env.AWS_S3_ENDPOINT;
+  const accessKeyId = process.env.AWS_ACCESS_KEY_ID || process.env.S3_ACCESS_KEY;
+  const secretAccessKey = process.env.AWS_SECRET_ACCESS_KEY || process.env.S3_SECRET_KEY;
+  const region = process.env.AWS_REGION || 'eu-nl';
+
+  if (!accessKeyId || !secretAccessKey) {
+    return null;
+  }
+
+  const clientConfig = {
+    region,
+    credentials: { accessKeyId, secretAccessKey },
+    forcePathStyle: true
+  };
+
+  if (endpoint) {
+    let ep = endpoint;
+    if (!ep.startsWith('http://') && !ep.startsWith('https://')) {
+      ep = 'https://' + ep;
+    }
+    clientConfig.endpoint = ep;
+  }
+
+  return new S3Client(clientConfig);
+}
+
+const BACKFILL_DAYS = parseInt(process.env.TELEMETRY_BACKFILL_DAYS || '10', 10);
+
+/**
+ * Returns Hive-partitioned path for a given date and telemetry type.
+ * e.g., telemetry/operations/year=2026/month=11/day=30/operations.parquet
+ */
+function getPartitionKey(type, date) {
+  const d = new Date(date);
+  const year = d.getUTCFullYear();
+  const month = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(d.getUTCDate()).padStart(2, '0');
+  return `telemetry/${type}/year=${year}/month=${month}/day=${day}/${type}.parquet`;
+}
+
+/**
+ * Checks if a Parquet object exists in the S3 bucket.
+ */
+async function checkObjectExists(s3Client, bucket, key) {
+  try {
+    await s3Client.send(new HeadObjectCommand({
+      Bucket: bucket,
+      Key: key
+    }));
+    return true;
+  } catch (err) {
+    if (err.name === 'NotFound' || err.$metadata?.httpStatusCode === 404) {
+      return false;
+    }
+    // If permission or other error, assume not found or rethrow
+    return false;
+  }
+}
+
+/**
+ * Backfills or archives telemetry data into cold Parquet storage in S3.
+ * Checks up to BACKFILL_DAYS in the past for missing Parquet files and generates them.
+ */
+async function archiveTelemetry(options = {}) {
+  const {
+    s3Client = getTelemetryS3Client(),
+    bucket = getTelemetryBucket(),
+    namespace = process.env.ARGO_NAMESPACE || 'default',
+    backfillDays = BACKFILL_DAYS,
+    k8sContext = {},
+    force = false
+  } = options;
+
+  if (!s3Client || !bucket) {
+    return {
+      success: false,
+      coldStorageConfigured: false,
+      reason: 'S3 bucket not configured. Cold storage archiving inactive; hot telemetry remains active.',
+      operationsArchived: 0,
+      analyticsArchived: 0
+    };
+  }
+
+  if (!isParquetAvailable) {
+    return {
+      success: false,
+      coldStorageConfigured: false,
+      reason: 'Parquet library not installed. Cold storage archiving inactive; hot telemetry remains active.',
+      operationsArchived: 0,
+      analyticsArchived: 0
+    };
+  }
+
+  const results = {
+    success: true,
+    coldStorageConfigured: true,
+    operationsArchived: 0,
+    analyticsArchived: 0,
+    errors: []
+  };
+
+  const now = Date.now();
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+
+  // Iterate backwards from today to BACKFILL_DAYS ago
+  for (let offset = 0; offset <= backfillDays; offset++) {
+    const targetDate = new Date(now - offset * ONE_DAY_MS);
+    const dateStr = targetDate.toISOString().slice(0, 10);
+
+    // 1. Operations Archiving
+    const opsKey = getPartitionKey('operations', targetDate);
+    const opsExists = !force && offset > 0 ? await checkObjectExists(s3Client, bucket, opsKey) : false;
+
+    if (!opsExists) {
+      try {
+        const opsRecords = await extractOperationsMetrics(namespace, {
+          ...k8sContext,
+          time: Math.floor(targetDate.getTime() / 1000)
+        });
+        const opsBuffer = await recordsToParquetBuffer(operationsSchema, opsRecords);
+        await s3Client.send(new PutObjectCommand({
+          Bucket: bucket,
+          Key: opsKey,
+          Body: opsBuffer,
+          ContentType: 'application/vnd.apache.parquet'
+        }));
+        results.operationsArchived++;
+        console.log(`[ARCHIVER] Successfully archived operations parquet to s3://${bucket}/${opsKey}`);
+      } catch (err) {
+        console.error(`[ARCHIVER] Error archiving operations for ${dateStr}:`, err.message);
+        results.errors.push({ type: 'operations', date: dateStr, error: err.message });
+      }
+    }
+
+    // 2. Analytics Archiving
+    const analyticsKey = getPartitionKey('analytics', targetDate);
+    const analyticsExists = !force && offset > 0 ? await checkObjectExists(s3Client, bucket, analyticsKey) : false;
+
+    if (!analyticsExists) {
+      try {
+        const analyticsRecords = await extractAnalyticsMetrics(namespace, {
+          ...k8sContext,
+          time: Math.floor(targetDate.getTime() / 1000)
+        });
+        const analyticsBuffer = await recordsToParquetBuffer(analyticsSchema, analyticsRecords);
+        await s3Client.send(new PutObjectCommand({
+          Bucket: bucket,
+          Key: analyticsKey,
+          Body: analyticsBuffer,
+          ContentType: 'application/vnd.apache.parquet'
+        }));
+        results.analyticsArchived++;
+        console.log(`[ARCHIVER] Successfully archived analytics parquet to s3://${bucket}/${analyticsKey}`);
+      } catch (err) {
+        console.error(`[ARCHIVER] Error archiving analytics for ${dateStr}:`, err.message);
+        results.errors.push({ type: 'analytics', date: dateStr, error: err.message });
+      }
+    }
+  }
+
+  return { success: true, ...results };
+}
+
+let scheduledTask = null;
+
+/**
+ * Initializes the internal cron schedule for telemetry archiving.
+ */
+function initTelemetryScheduler(k8sContext = {}) {
+  const cronSchedule = process.env.TELEMETRY_CRON_SCHEDULE || '0 2 * * *'; // Default 2:00 AM daily
+  const isEnabled = process.env.ENABLE_OPERATIONS === 'true' || process.env.ENABLE_ANALYTICS === 'true';
+
+  if (!isEnabled) {
+    console.log('[ARCHIVER] Dashboards not enabled. Telemetry scheduler inactive.');
+    return null;
+  }
+
+  const s3Client = getTelemetryS3Client();
+  const bucket = getTelemetryBucket();
+
+  if (!s3Client || !bucket) {
+    console.log('[ARCHIVER] No S3 bucket or credentials configured; cold Parquet archiving inactive. Hot telemetry remains active.');
+    return null;
+  }
+
+  if (!isParquetAvailable) {
+    console.log('[ARCHIVER] Parquet library not installed; cold Parquet archiving inactive. Hot telemetry remains active.');
+    return null;
+  }
+
+  if (scheduledTask && typeof scheduledTask.stop === 'function') {
+    scheduledTask.stop();
+  }
+
+  if (cron && typeof cron.schedule === 'function') {
+    console.log(`[ARCHIVER] Initializing Telemetry Archiver cron schedule: "${cronSchedule}" for bucket "${bucket}"`);
+    scheduledTask = cron.schedule(cronSchedule, async () => {
+      console.log('[ARCHIVER] Starting scheduled telemetry backfill & archiving job...');
+      try {
+        await archiveTelemetry({ k8sContext });
+        console.log('[ARCHIVER] Scheduled telemetry archiving job completed.');
+      } catch (err) {
+        console.error('[ARCHIVER] Scheduled job failed:', err.message);
+      }
+    });
+  } else {
+    // Zero-dependency native daily fallback scheduler
+    console.log(`[ARCHIVER] node-cron not installed; using native daily scheduler for bucket "${bucket}"`);
+    const scheduleNextDaily = () => {
+      const now = new Date();
+      const next = new Date(now);
+      next.setUTCHours(2, 0, 0, 0); // 02:00 UTC
+      if (next <= now) next.setUTCDate(next.getUTCDate() + 1);
+      const delayMs = next.getTime() - now.getTime();
+
+      const timerId = setTimeout(async () => {
+        try {
+          await archiveTelemetry({ k8sContext });
+        } catch (err) {
+          console.error('[ARCHIVER] Scheduled job failed:', err.message);
+        } finally {
+          scheduleNextDaily();
+        }
+      }, delayMs);
+
+      return { stop: () => clearTimeout(timerId) };
+    };
+    scheduledTask = scheduleNextDaily();
+  }
+
+  // Run an initial backfill check upon server start after a brief delay
+  setTimeout(() => {
+    console.log('[ARCHIVER] Executing initial boot-time backfill check (last 10 days)...');
+    archiveTelemetry({ k8sContext }).catch(e => console.warn('[ARCHIVER] Boot backfill warning:', e.message));
+  }, 10000);
+
+  return scheduledTask;
+}
+
+/**
+ * Deletes archived telemetry Parquet files from S3 and optionally triggers a fresh backfill.
+ */
+async function deleteHistoricTelemetry(options = {}) {
+  const {
+    s3Client = getTelemetryS3Client(),
+    bucket = getTelemetryBucket(),
+    type = 'all', // 'all', 'operations', 'analytics'
+    rearchive = true,
+    backfillDays = BACKFILL_DAYS,
+    k8sContext = {}
+  } = options;
+
+  if (!s3Client || !bucket) {
+    return {
+      success: false,
+      coldStorageConfigured: false,
+      reason: 'S3 bucket not configured. Cold storage inactive.'
+    };
+  }
+
+  const prefix = type === 'all' ? 'telemetry/' : `telemetry/${type}/`;
+  let totalDeleted = 0;
+  let isTruncated = true;
+  let continuationToken = undefined;
+
+  while (isTruncated) {
+    const listRes = await s3Client.send(new ListObjectsV2Command({
+      Bucket: bucket,
+      Prefix: prefix,
+      ContinuationToken: continuationToken
+    }));
+
+    const contents = listRes.Contents || [];
+    if (contents.length > 0) {
+      const objectsToDelete = contents.map(c => ({ Key: c.Key }));
+      try {
+        await s3Client.send(new DeleteObjectsCommand({
+          Bucket: bucket,
+          Delete: { Objects: objectsToDelete }
+        }));
+        totalDeleted += objectsToDelete.length;
+      } catch (delErr) {
+        // Fallback to sequential DeleteObjectCommand if DeleteObjectsCommand is unsupported
+        for (const obj of objectsToDelete) {
+          try {
+            await s3Client.send(new DeleteObjectCommand({
+              Bucket: bucket,
+              Key: obj.Key
+            }));
+            totalDeleted++;
+          } catch (e) {
+            // ignore individual key delete error
+          }
+        }
+      }
+    }
+
+    isTruncated = Boolean(listRes.IsTruncated);
+    continuationToken = listRes.NextContinuationToken;
+  }
+
+  console.log(`[ARCHIVER] Deleted ${totalDeleted} telemetry objects under prefix "${prefix}" in bucket "${bucket}"`);
+
+  let rearchiveResult = null;
+  if (rearchive) {
+    rearchiveResult = await archiveTelemetry({
+      s3Client,
+      bucket,
+      backfillDays,
+      k8sContext,
+      force: true
+    });
+  }
+
+  return {
+    success: true,
+    deletedCount: totalDeleted,
+    rearchived: Boolean(rearchive),
+    rearchiveResult
+  };
+}
+
+/**
+ * Reads historical trend metrics from cold Parquet S3 files and Loki log error rates.
+ */
+async function getOperationsTrends(namespace, timeRange = '24h') {
+  const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const isDaily = timeRange === '30d' || timeRange === 'daily' || timeRange === '90d';
+  const trends = {
+    hourlyLogErrors: { points: [], pods: [] },
+    latencyTrend: { points: [], services: [] },
+    egressTrend: { points: [], workloads: [] },
+    dailyHistory: []
+  };
+
+  const s3Client = getTelemetryS3Client();
+  const bucket = getTelemetryBucket();
+
+  let parquet = null;
+  try {
+    parquet = require('parquetjs-lite');
+  } catch (e) {
+    // Parquet reader not installed in this environment
+  }
+
+  const now = Date.now();
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const days = timeRange === '90d' ? 90 : 30;
+
+  const offsets = [];
+  for (let offset = days - 1; offset >= 0; offset--) {
+    offsets.push(offset);
+  }
+
+  // 1. Fetch Multi-day Historical Trends from cold Parquet in S3 (concurrently)
+  let dayResults = [];
+  if (s3Client && bucket && parquet && parquet.ParquetReader) {
+    const readDay = async (offset) => {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dateStr = targetDate.toISOString().slice(0, 10);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const opsKey = getPartitionKey('operations', targetDate);
+
+      try {
+        const getRes = await s3Client.send(new GetObjectCommand({
+          Bucket: bucket,
+          Key: opsKey
+        }));
+
+        const chunks = [];
+        for await (const chunk of getRes.Body) {
+          chunks.push(chunk);
+        }
+        const buffer = Buffer.concat(chunks);
+
+        const reader = await parquet.ParquetReader.openBuffer(buffer);
+        const cursor = reader.getCursor();
+        let record = null;
+        let dayPods = 0;
+        let dayErrors = 0;
+        let dayRestarts = 0;
+        let dayCpu = 0;
+        let dayMemory = 0;
+        let dayCrit = 0;
+        let dayHigh = 0;
+        let dayMed = 0;
+        let dayLow = 0;
+        let totalLatencyMs = 0;
+        let latencySamples = 0;
+        let unreadyContainers = 0;
+        let dayEgress = 0;
+        const podErrors = {};
+        const podImages = {};
+        const podLatencies = {};
+        const podEgress = {};
+
+        while ((record = await cursor.next())) {
+          dayPods++;
+          const errCount = Number(record.error_count || 0);
+          dayErrors += errCount;
+          dayRestarts += Number(record.restart_count || 0);
+          dayCpu += Number(record.cpu_usage_cores || 0);
+          dayMemory += Number(record.memory_usage_bytes || 0);
+          dayCrit += Number(record.vulnerabilities_critical || 0);
+          dayHigh += Number(record.vulnerabilities_high || 0);
+          dayMed += Number(record.vulnerabilities_medium || 0);
+          dayLow += Number(record.vulnerabilities_low || 0);
+
+          const eBytes = Number(record.egress_bytes || 0);
+          dayEgress += eBytes;
+          if (eBytes > 0 && record.pod && record.pod !== 'unknown') {
+            const cleanPod = simplifyPodName(record.pod);
+            if (cleanPod && cleanPod !== 'unknown') {
+              podEgress[cleanPod] = (podEgress[cleanPod] || 0) + eBytes;
+            }
+          }
+
+          if (record.is_ready === false) {
+            unreadyContainers++;
+          }
+          if (record.avg_response_time_ms && Number(record.avg_response_time_ms) > 0) {
+            const lat = Number(record.avg_response_time_ms);
+            totalLatencyMs += lat;
+            latencySamples++;
+            if (record.pod && record.pod !== 'unknown') {
+              const cleanPod = simplifyPodName(record.pod);
+              if (cleanPod && cleanPod !== 'unknown') {
+                podLatencies[cleanPod] = lat;
+              }
+            }
+          }
+          if (record.pod && record.image_version && record.image_version !== 'unknown') {
+            const cleanPod = simplifyPodName(record.pod);
+            if (cleanPod && cleanPod !== 'unknown') {
+              podImages[cleanPod] = String(record.image_version);
+            }
+          }
+
+          if (errCount > 0 && record.pod) {
+            const cleanPod = simplifyPodName(record.pod);
+            if (cleanPod && cleanPod !== 'unknown') {
+              podErrors[cleanPod] = (podErrors[cleanPod] || 0) + errCount;
+            }
+          }
+        }
+        await reader.close();
+
+        const avgLatencyMs = latencySamples > 0 ? Number((totalLatencyMs / latencySamples).toFixed(1)) : 0;
+
+        return {
+          date: dateStr,
+          label: dayLabel,
+          timestamp: targetDate.getTime(),
+          activePods: dayPods,
+          errorCount: dayErrors,
+          restartCount: dayRestarts,
+          cpuCores: Number(dayCpu.toFixed(2)),
+          memoryMb: Math.round(dayMemory / (1024 * 1024)),
+          avgResponseTimeMs: avgLatencyMs,
+          unreadyContainers,
+          podImages,
+          podLatencies,
+          totalEgressBytes: dayEgress,
+          podEgress,
+          vulnerabilities: {
+            critical: dayCrit,
+            high: dayHigh,
+            medium: dayMed,
+            low: dayLow
+          },
+          podErrors,
+          source: 'parquet'
+        };
+      } catch (err) {
+        return {
+          date: dateStr,
+          label: dayLabel,
+          timestamp: targetDate.getTime(),
+          activePods: 0,
+          errorCount: 0,
+          restartCount: 0,
+          cpuCores: 0,
+          memoryMb: 0,
+          avgResponseTimeMs: 0,
+          unreadyContainers: 0,
+          podImages: {},
+          podLatencies: {},
+          totalEgressBytes: 0,
+          podEgress: {},
+          vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
+          podErrors: {},
+          source: 'none'
+        };
+      }
+    };
+
+    dayResults = await Promise.all(offsets.map(readDay));
+    trends.dailyHistory = dayResults.filter(d => d.source === 'parquet');
+  }
+
+  // 2. If daily / 30-day mode:
+  // Data is retrieved EXCLUSIVELY from long-term cold Parquet storage, NOT from live Loki logs!
+  if (isDaily) {
+    const activePodsSet = new Set();
+    const activeLatencyServicesSet = new Set();
+    const points = [];
+    const latencyPoints = [];
+
+    for (let offset = days - 1; offset >= 0; offset--) {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const dayResult = dayResults.find(d => d.label === dayLabel);
+
+      const point = {
+        time: dayLabel,
+        timestamp: targetDate.getTime(),
+        totalErrors: dayResult?.errorCount || 0
+      };
+
+      const latPoint = {
+        time: dayLabel,
+        timestamp: targetDate.getTime(),
+        avgLatency: dayResult?.avgResponseTimeMs || 0
+      };
+
+      if (dayResult?.podErrors && Object.keys(dayResult.podErrors).length > 0) {
+        for (const [podName, count] of Object.entries(dayResult.podErrors)) {
+          if (!podName || podName === 'unknown') continue;
+          point[podName] = count;
+          activePodsSet.add(podName);
+        }
+      }
+
+      if (dayResult?.podLatencies && Object.keys(dayResult.podLatencies).length > 0) {
+        for (const [sName, sLat] of Object.entries(dayResult.podLatencies)) {
+          if (!sName || sName === 'unknown') continue;
+          latPoint[sName] = sLat;
+          activeLatencyServicesSet.add(sName);
+        }
+      }
+
+      // For today (offset 0), if cold storage has not yet archived today's final data,
+      // augment with today's live error count so far from Loki's recent 24h window
+      if (offset === 0 && point.totalErrors === 0) {
+        try {
+          const liveHourly = await getLokiErrorTrends(targetNs, '24h');
+          const todayLiveErrors = liveHourly.points.reduce((sum, p) => sum + (p.totalErrors || 0), 0);
+          if (todayLiveErrors > 0) {
+            point.totalErrors = todayLiveErrors;
+            for (const pod of liveHourly.pods) {
+              if (!pod || pod === 'unknown') continue;
+              const podSum = liveHourly.points.reduce((sum, p) => sum + (p[pod] || 0), 0);
+              if (podSum > 0) {
+                point[pod] = podSum;
+                activePodsSet.add(pod);
+              }
+            }
+          }
+        } catch (e) {
+          // live augmentation optional
+        }
+      }
+
+      points.push(point);
+      latencyPoints.push(latPoint);
+    }
+
+    trends.hourlyLogErrors = {
+      points,
+      pods: Array.from(activePodsSet).filter(p => p && p !== 'unknown')
+    };
+
+    trends.latencyTrend = {
+      points: latencyPoints,
+      services: Array.from(activeLatencyServicesSet)
+    };
+
+    const activeEgressServicesSet = new Set();
+    const egressPoints = [];
+    for (let offset = days - 1; offset >= 0; offset--) {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const dayResult = dayResults.find(d => d.label === dayLabel);
+
+      const ePoint = {
+        time: dayLabel,
+        timestamp: targetDate.getTime(),
+        totalEgressBytes: dayResult?.totalEgressBytes || 0
+      };
+
+      if (dayResult?.podEgress && Object.keys(dayResult.podEgress).length > 0) {
+        for (const [wName, bytes] of Object.entries(dayResult.podEgress)) {
+          if (!wName || wName === 'unknown') continue;
+          ePoint[wName] = bytes;
+          activeEgressServicesSet.add(wName);
+        }
+      }
+      egressPoints.push(ePoint);
+    }
+
+    trends.egressTrend = {
+      points: egressPoints,
+      workloads: Array.from(activeEgressServicesSet)
+    };
+  } else {
+    // 3. Past 24 Hours: query live Loki for hourly microservice error rates
+    try {
+      trends.hourlyLogErrors = await getLokiErrorTrends(targetNs, '24h');
+      trends.hourlyLogErrors.pods = (trends.hourlyLogErrors.pods || []).filter(p => p && p !== 'unknown');
+    } catch (err) {
+      console.debug('[ARCHIVER] Failed to query Loki hourly error trends:', err.message);
+    }
+
+    // 24-hour latency points from Prometheus by service
+    const latencyPoints = [];
+    const activeLatencyServicesSet = new Set();
+    for (let i = 24; i >= 0; i--) {
+      const ts = now - i * 3600 * 1000;
+      const d = new Date(ts);
+      const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      latencyPoints.push({
+        time: timeStr,
+        timestamp: ts,
+        avgLatency: 0
+      });
+    }
+
+    try {
+      const startTs = Math.floor((now - 24 * 3600 * 1000) / 1000);
+      const endTs = Math.floor(now / 1000);
+
+      // 1. Primary: Traefik router request durations by router (per ingress rule)
+      const rLatQuery = `(sum by (router) (rate(traefik_router_request_duration_seconds_sum[1h])) / sum by (router) (rate(traefik_router_request_duration_seconds_count[1h]))) * 1000`;
+      let latData = await queryPrometheusRange(rLatQuery, startTs, endTs, '1h');
+
+      if (latData?.result && Array.isArray(latData.result) && latData.result.length > 0) {
+        for (const stream of latData.result) {
+          const rawRouter = stream.metric?.router;
+          const cleanService = extractRouterServiceName(rawRouter, targetNs);
+          if (!cleanService) continue;
+
+          if (Array.isArray(stream.values)) {
+            for (const [secTs, valStr] of stream.values) {
+              const ptTs = Number(secTs) * 1000;
+              const val = parseFloat(valStr) || 0;
+              if (val > 0) {
+                const ptHour = `${String(new Date(ptTs).getHours()).padStart(2, '0')}:00`;
+                const pt = latencyPoints.find(p => p.time === ptHour);
+                if (pt) {
+                  pt[cleanService] = Number(val.toFixed(1));
+                  activeLatencyServicesSet.add(cleanService);
+                }
+              }
+            }
+          }
+        }
+      } else {
+        // 2. Fallback: Traefik service request durations
+        const latQuery = `(sum by (service) (rate(traefik_service_request_duration_seconds_sum[1h])) / sum by (service) (rate(traefik_service_request_duration_seconds_count[1h]))) * 1000`;
+        latData = await queryPrometheusRange(latQuery, startTs, endTs, '1h');
+        if (latData?.result && Array.isArray(latData.result)) {
+          for (const stream of latData.result) {
+            const rawService = stream.metric?.service;
+            const cleanService = simplifyServiceName(rawService);
+            if (!cleanService || cleanService === 'unknown') continue;
+
+            if (Array.isArray(stream.values)) {
+              for (const [secTs, valStr] of stream.values) {
+                const ptTs = Number(secTs) * 1000;
+                const val = parseFloat(valStr) || 0;
+                if (val > 0) {
+                  const ptHour = `${String(new Date(ptTs).getHours()).padStart(2, '0')}:00`;
+                  const pt = latencyPoints.find(p => p.time === ptHour);
+                  if (pt) {
+                    pt[cleanService] = Number(val.toFixed(1));
+                    activeLatencyServicesSet.add(cleanService);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // Prometheus range query optional
+    }
+
+    trends.latencyTrend = {
+      points: latencyPoints,
+      services: Array.from(activeLatencyServicesSet)
+    };
+
+    // 24-hour NetObserv eBPF external egress points by workload
+    const egressPoints = [];
+    const activeEgressServicesSet = new Set();
+    for (let i = 24; i >= 0; i--) {
+      const ts = now - i * 3600 * 1000;
+      const d = new Date(ts);
+      const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      egressPoints.push({
+        time: timeStr,
+        timestamp: ts,
+        totalEgressBytes: 0
+      });
+    }
+
+    try {
+      const startTs = Math.floor((now - 24 * 3600 * 1000) / 1000);
+      const endTs = Math.floor(now / 1000);
+      const eQuery = `sum by (SrcK8S_OwnerName) (increase(netobserv_cluster_external_egress_by_workload_bytes_total{SrcK8S_Namespace="${targetNs}"}[1h]))`;
+      let eData = await queryPrometheusRange(eQuery, startTs, endTs, '1h');
+      if (!eData?.result || eData.result.length === 0) {
+        const clusterEQuery = `sum by (SrcK8S_OwnerName) (increase(netobserv_cluster_external_egress_by_workload_bytes_total[1h]))`;
+        eData = await queryPrometheusRange(clusterEQuery, startTs, endTs, '1h');
+      }
+
+      if (eData?.result && Array.isArray(eData.result)) {
+        for (const stream of eData.result) {
+          const rawOwner = stream.metric?.SrcK8S_OwnerName;
+          const cleanOwner = simplifyPodName(rawOwner);
+          if (!cleanOwner || cleanOwner === 'unknown') continue;
+
+          if (Array.isArray(stream.values)) {
+            for (const [secTs, valStr] of stream.values) {
+              const ptTs = Number(secTs) * 1000;
+              const val = Math.round(parseFloat(valStr) || 0);
+              if (val > 0) {
+                const ptHour = `${String(new Date(ptTs).getHours()).padStart(2, '0')}:00`;
+                const pt = egressPoints.find(p => p.time === ptHour);
+                if (pt) {
+                  pt[cleanOwner] = (pt[cleanOwner] || 0) + val;
+                  pt.totalEgressBytes = (pt.totalEgressBytes || 0) + val;
+                  activeEgressServicesSet.add(cleanOwner);
+                }
+              }
+            }
+          }
+        }
+      }
+    } catch (e) {
+      // Prometheus range query optional
+    }
+
+    trends.egressTrend = {
+      points: egressPoints,
+      workloads: Array.from(activeEgressServicesSet)
+    };
+  }
+
+  return trends;
+}
+
+module.exports = {
+  getTelemetryBucket,
+  getTelemetryS3Client,
+  getPartitionKey,
+  checkObjectExists,
+  archiveTelemetry,
+  deleteHistoricTelemetry,
+  initTelemetryScheduler,
+  getOperationsTrends
+};

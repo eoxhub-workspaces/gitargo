@@ -6,3 +6,4 @@ export * from "./applications";
 export * from "./packages";
 export * from "./workspace";
 export * from "./logs";
+export * from "./telemetry";

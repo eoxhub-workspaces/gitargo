@@ -40,8 +40,20 @@ This file contains instructions and context for Gemini CLI agents working on the
   ```
 - `ARGO_NAMESPACE`: Default namespace for workflows.
 - `ARGO_SERVICE_ACCOUNT`: Default service account.
+- `ENABLE_OPERATIONS`: Set to `true` to enable the Operations Dashboard (pod errors, uptime, vulnerabilities).
+- `ENABLE_ANALYTICS`: Set to `true` to enable the Analytics Dashboard (eoAPI STAC/TiTiler/TiPg and SPA Matomo events).
+- `S3_BUCKET` / `BUCKET_NAME` / `AWS_S3_BUCKET`: Existing standard S3 bucket environment variables reused automatically for cold Parquet archiving. If no bucket is configured, hot telemetry continues to function fully, while cold Parquet archiving is gracefully disabled.
+- `AWS_ENDPOINT_URL` / `S3_ENDPOINT`: S3 endpoint URL.
+- `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY` & `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_KEY`: Credentials for S3 storage.
+- `TELEMETRY_CRON_SCHEDULE`: Cron pattern for telemetry archiving (default `0 2 * * *`).
+- `TELEMETRY_BACKFILL_DAYS`: Number of days in the past to inspect and backfill missing Parquet files (default `10`).
 
 ## Features
+### Operations & Analytics Dashboards
+- **Operations Dashboard:** Actionable operational observability combining hot telemetry (Prometheus & Loki) with pod error rates, crash status, uptime tracking, and Trivy security vulnerabilities.
+- **Analytics Dashboard:** Workspace/namespace application usage tracking with pluggable extractors for eoAPI (STAC API, TiTiler, TiPg) and SPA Matomo events.
+- **Cold Parquet Storage:** Resilient internal CRON archiver generating Hive-partitioned (`year=YYYY/month=MM/day=DD`) Parquet files in S3, fully compatible with Grafana's Parquet datasource and supporting automatic 10-day backfilling.
+
 ### OGC Application Packages (CWL)
 Users can load remote CWL application package definitions (e.g. from GitHub), configure input parameters, and execute them on Kubernetes using `cwltool`. Executions automatically output results into their isolated `/workspace/results` folder on the `jupyterhub-home` PVC.
 

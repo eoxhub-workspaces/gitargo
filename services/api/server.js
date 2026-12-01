@@ -39,6 +39,8 @@ const GITLAB_WORKFLOWS_PATH = process.env.GITLAB_WORKFLOWS_PATH || '.';
 const ENABLE_WORKFLOWS = process.env.ENABLE_WORKFLOWS !== 'false' && process.env.DISABLE_WORKFLOWS !== 'true';
 const ENABLE_OGC_PACKAGES = process.env.ENABLE_OGC_PACKAGES === 'true' || process.env.ENABLE_PACKAGES === 'true';
 const ENABLE_APPLICATIONS = process.env.ENABLE_APPLICATIONS === 'true';
+const ENABLE_OPERATIONS = process.env.ENABLE_OPERATIONS === 'true';
+const ENABLE_ANALYTICS = process.env.ENABLE_ANALYTICS === 'true';
 const GITLAB_APPLICATIONS_PATH = process.env.GITLAB_APPLICATIONS_PATH || 'applications';
 const ALLOW_PUBLIC_INGRESS = process.env.ALLOW_PUBLIC_INGRESS === 'true';
 
@@ -469,6 +471,8 @@ const { createPackageRouter } = require('./routes/packageRoutes');
 const { createWorkspaceRouter } = require('./routes/workspaceRoutes');
 const { createApplicationRouter } = require('./routes/applicationRoutes');
 const { createLogRouter } = require('./routes/logRoutes');
+const { createTelemetryRouter } = require('./routes/telemetryRoutes');
+const { initTelemetryScheduler } = require('./lib/telemetryArchiver');
 
 const requiresApplicationsEnabled = (req, res, next) => {
   if (!ENABLE_APPLICATIONS) {
@@ -489,6 +493,8 @@ const routerContext = {
   ENABLE_WORKFLOWS,
   ENABLE_OGC_PACKAGES,
   ENABLE_APPLICATIONS,
+  ENABLE_OPERATIONS,
+  ENABLE_ANALYTICS,
   ALLOW_PUBLIC_INGRESS,
   MULTI_TENANT_MODE,
   JUPYTERHUB_PVC_NAME,
@@ -534,6 +540,7 @@ apiRouter.use('/', createPackageRouter(routerContext));
 apiRouter.use('/', createWorkspaceRouter(routerContext));
 apiRouter.use('/', createApplicationRouter(routerContext));
 apiRouter.use('/', createLogRouter(routerContext));
+apiRouter.use('/telemetry', createTelemetryRouter(routerContext));
 
 // --- Resilient API Mounting ---
 if (BASE_PATH !== "") {
@@ -641,6 +648,8 @@ process.on('uncaughtException', (err) => {
 const HOST = process.env.HOST || '::';
 const server = app.listen(PORT, HOST, () => {
   console.log(`Server is running on ${HOST}:${PORT}`);
+  // Initialize resilient Telemetry Archiver
+  initTelemetryScheduler({ coreV1Api, customObjectsApi });
 });
 
 // Handle graceful shutdown

@@ -9,6 +9,8 @@ import ExecutionsView from "./views/ExecutionsView";
 import ResourcesView from "./views/ResourcesView";
 import ApplicationsView from "./views/ApplicationsView";
 import { ApplicationPackagesView } from "./views/ApplicationPackagesView";
+import { OperationsView } from "./views/OperationsView";
+import { AnalyticsView } from "./views/AnalyticsView";
 import MainLayout from "./components/MainLayout";
 
 import { lightTheme } from "./utils/theme";
@@ -96,6 +98,10 @@ export default function App() {
   const enableWorkflows =
     config?.enableWorkflows ??
     (!isApplicationsDeployment && !isPackagesDeployment);
+  const enableOperations =
+    config?.enableOperations ?? config?.features?.operations ?? false;
+  const enableAnalytics =
+    config?.enableAnalytics ?? config?.features?.analytics ?? false;
 
   const renderHomeView = () => {
     if (isApplicationsDeployment) {
@@ -112,6 +118,12 @@ export default function App() {
     }
     if (enableOgcPackages) {
       return <ApplicationPackagesView />;
+    }
+    if (enableOperations) {
+      return <OperationsView />;
+    }
+    if (enableAnalytics) {
+      return <AnalyticsView />;
     }
     return (
       <DisabledModuleView message="No management modules are currently enabled." />
@@ -161,6 +173,26 @@ export default function App() {
                 <ApplicationsView />
               ) : (
                 <DisabledModuleView message="Applications Management is currently disabled." />
+              )
+            }
+          />
+          <Route
+            path="/operations"
+            element={
+              enableOperations ? (
+                <OperationsView />
+              ) : (
+                <DisabledModuleView message="Operations Dashboard is currently disabled." />
+              )
+            }
+          />
+          <Route
+            path="/analytics"
+            element={
+              enableAnalytics ? (
+                <AnalyticsView />
+              ) : (
+                <DisabledModuleView message="Analytics Dashboard is currently disabled." />
               )
             }
           />

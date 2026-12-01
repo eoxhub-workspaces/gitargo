@@ -38,6 +38,10 @@ for POD in $PODS; do
   # Copy built frontend dist files explicitly to /app/public/
   kubectl cp services/ui/dist/. $NAMESPACE/${POD}:/app/public/
 
+  # Ensure any new dependencies in package.json are installed inside the container
+  echo "Installing / syncing npm dependencies inside $POD..."
+  kubectl -n $NAMESPACE exec ${POD} -- npm install --omit=dev --no-audit --no-fund || true
+
   echo "Verifying /app/server.js inside $POD:"
   kubectl -n $NAMESPACE exec ${POD} -- ls -la /app/server.js
 
