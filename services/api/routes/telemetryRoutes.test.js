@@ -78,6 +78,28 @@ test('GET /operations/report returns quarterly markdown and metadata', async () 
   }
 });
 
+test('GET /analytics/report returns analytics quarterly markdown report', async () => {
+  const router = createTelemetryRouter({});
+  const app = express();
+  app.use(express.json());
+  app.use('/telemetry', router);
+
+  const server = app.listen(0);
+  const port = server.address().port;
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/telemetry/analytics/report?quarter=Q4-2026`);
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.ok(data.markdown);
+    assert.ok(data.metadata);
+    assert.strictEqual(data.metadata.quarter, 'Q4-2026');
+    assert.ok(data.markdown.includes('GitArgo Workspace Analytics & Service Access Report'));
+  } finally {
+    server.close();
+  }
+});
+
 test('POST /cold-storage/clear handles unconfigured bucket gracefully', async () => {
   const router = createTelemetryRouter({});
   const app = express();

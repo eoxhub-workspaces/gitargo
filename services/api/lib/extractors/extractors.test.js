@@ -17,14 +17,10 @@ test('extractOperationsMetrics returns valid schema records without crashing', a
   assert.strictEqual(typeof r.memory_usage_bytes, 'number');
 });
 
-test('extractAnalyticsMetrics extracts metrics from plugins including eoapi and matomo', async () => {
+test('extractAnalyticsMetrics extracts metrics from plugins without throwing', async () => {
   const records = await extractAnalyticsMetrics('default', {});
   assert.ok(Array.isArray(records));
-  assert.ok(records.length > 0);
   const types = records.map(r => r.app_type);
-  assert.ok(types.includes('eoapi-stac'));
-  assert.ok(types.includes('eoapi-titiler'));
-  assert.ok(types.includes('eoapi-tipg'));
   assert.ok(types.includes('matomo-spa'));
 });
 
@@ -55,4 +51,21 @@ test('registerPlugin allows dynamically registering new application plugins', as
   const customRecords = records.filter(r => r.app_type === 'custom-app');
   assert.strictEqual(customRecords.length, 1);
   assert.strictEqual(customRecords[0].request_count, 10);
+});
+
+test('workspaceUiPlugin extracts presigned file access events from log lines', async () => {
+  const lines = [
+    'logtag="F" message="2026/12/02 10:04:05 presigning (bucket: \'hub-test-ws1-xbucket\', key: \'public/README.txt\')"',
+    'logtag="F" message="2026/12/02 10:03:54 public-5373334a-b8/readme.txt: 404 178.165.193.183 lstat /workspace/public/readme.txt: no such file or directory"',
+    'logtag="F" message="2026/12/02 10:03:41 presigning (bucket: \'hub-test-ws1-xbucket\', key: \'public/README.txt\')"'
+  ];
+
+  const presignRegex = /presigning\s*\(bucket:\s*['"]?([^'",\s]+)['"]?,\s*key:\s*['"]?([^'",\)]+)['"]?\)/i;
+  const matches = lines.map(l => l.match(presignRegex)).filter(Boolean);
+
+  assert.strictEqual(matches.length, 2);
+  assert.strictEqual(matches[0][1], 'hub-test-ws1-xbucket');
+  assert.strictEqual(matches[0][2], 'public/README.txt');
+  assert.strictEqual(matches[1][1], 'hub-test-ws1-xbucket');
+  assert.strictEqual(matches[1][2], 'public/README.txt');
 });

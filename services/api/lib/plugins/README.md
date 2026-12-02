@@ -1,6 +1,6 @@
 # Application Telemetry Plugins Guide
 
-GitArgo's Analytics Dashboard and Resilient Parquet Archiver use a modular plugin architecture to track workspace and application usage (such as eoAPI STAC, TiTiler, TiPg, and Matomo SPAs).
+GitArgo's Analytics Dashboard and Resilient Parquet Archiver use a modular plugin architecture to track workspace and application usage (such as eoAPI STAC, TiTiler, TiPg, workspace-ui S3 File Browser, and Matomo SPAs).
 
 This guide explains how to build, test, and register custom plugins for any application deployed within a workspace namespace.
 

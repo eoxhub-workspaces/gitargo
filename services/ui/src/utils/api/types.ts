@@ -240,6 +240,31 @@ export interface AnalyticsMetricItem {
   details_json: string;
 }
 
+export interface AnalyticsDailyHistoryItem {
+  date: string;
+  label: string;
+  timestamp: number;
+  totalRequests: number;
+  byAppType: Record<string, number>;
+  stac?: {
+    searches: number;
+    creates: number;
+    updates: number;
+    deletes: number;
+    totalMutations: number;
+    collections: Record<string, number>;
+  };
+  titiler?: {
+    renders: number;
+    layers: Record<string, number>;
+  };
+  tipg?: {
+    queries: number;
+    collections: Record<string, number>;
+  };
+  source: string;
+}
+
 export interface AnalyticsTelemetryResponse {
   summary: {
     totalRequests: number;
@@ -251,6 +276,32 @@ export interface AnalyticsTelemetryResponse {
     }>;
   };
   items: AnalyticsMetricItem[];
+  trends?: {
+    dailyHistory: AnalyticsDailyHistoryItem[];
+    stacMutations: {
+      points: Array<{
+        time: string;
+        timestamp: number;
+        searches: number;
+        creates: number;
+        updates: number;
+        deletes: number;
+        totalMutations: number;
+      }>;
+    };
+    topCollections: Array<{ collection: string; count: number }>;
+    fileBrowser?: {
+      totalPresigned: number;
+      points: Array<{
+        time: string;
+        date: string;
+        timestamp: number;
+        downloads: number;
+        uniqueFiles: number;
+      }>;
+      topFiles: Array<{ key: string; count: number }>;
+    };
+  };
   coldStorage?: {
     enabled: boolean;
     bucket: string | null;

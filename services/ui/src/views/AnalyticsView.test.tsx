@@ -53,7 +53,226 @@ test("renders Analytics Dashboard with applications usage statistics", async () 
     ).toBeInTheDocument();
   });
 
-  expect(screen.getByText(/Hot Telemetry Active/i)).toBeInTheDocument();
-  expect(screen.getByText(/1,250/i)).toBeInTheDocument();
-  expect(screen.getByText(/\/collections/i)).toBeInTheDocument();
+  expect(screen.getByText(/Service Access Tracking/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/1,250/i).length).toBeGreaterThan(0);
+  expect(screen.getByText(/eoAPI Geospatial Services Suite/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/Service Not Running or Idle/i).length).toBeGreaterThan(0);
+});
+
+test("handles Clear Historic Data confirmation modal in AnalyticsView", async () => {
+  const clearSpy = vi.spyOn(api, "clearHistoricTelemetry").mockResolvedValue({
+    success: true,
+    deletedCount: 4,
+    rearchived: true
+  });
+
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: { totalRequests: 0, activeApps: 0, byAppType: {} },
+    items: [],
+    coldStorage: { enabled: true, bucket: "test-bucket" },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  const clearBtn = screen.getByRole("button", { name: /Clear Historic Data/i });
+  expect(clearBtn).toBeEnabled();
+  clearBtn.click();
+
+  expect(await screen.findByText(/Confirm Historic Analytics Deletion/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/s3:\/\/test-bucket\/telemetry\/analytics\//i).length).toBeGreaterThan(0);
+
+  const confirmBtn = screen.getByRole("button", { name: /Yes, Delete & Re-sync/i });
+  confirmBtn.click();
+
+  await waitFor(() => {
+    expect(clearSpy).toHaveBeenCalledWith(true, 10, "analytics");
+  });
+});
+
+test("opens Quarterly Analytics Report modal and generates on-demand", async () => {
+  const reportSpy = vi.spyOn(api, "getAnalyticsQuarterlyReport").mockResolvedValue({
+    markdown: "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
+    metadata: {
+      quarter: "Q4 2026",
+      generatedAt: new Date().toISOString(),
+      namespace: "default",
+      totalRequests: 100,
+      activeApps: 1,
+      stacSearches: 20,
+      stacMutations: 5
+    }
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  const reportBtn = screen.getByRole("button", { name: /Quarterly Report/i });
+  reportBtn.click();
+
+  expect(await screen.findByText(/Quarterly Analytics & Service Usage Report/i)).toBeInTheDocument();
+  // On-demand: not generated until clicked
+  expect(reportSpy).not.toHaveBeenCalled();
+
+  const generateBtn = screen.getAllByRole("button", { name: /Generate Report/i })[0];
+  generateBtn.click();
+
+  await waitFor(() => {
+    expect(reportSpy).toHaveBeenCalledWith(undefined, "Q4 2026");
+  });
+});
+
+test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card", async () => {
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: {
+      totalRequests: 50,
+      activeApps: 1,
+      byAppType: { "eoapi-stac": { app_type: "eoapi-stac", total_requests: 50, endpoints: {} } }
+    },
+    items: [
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "default",
+        app_type: "eoapi-stac",
+        endpoint: "/collections/sentinel-2",
+        method: "POST",
+        status_code: 200,
+        request_count: 5,
+        event_category: "collection_access",
+        event_action: "POST",
+        event_name: "sentinel-2",
+        details_json: "{}"
+      }
+    ],
+    trends: {
+      dailyHistory: [],
+      stacMutations: {
+        points: [
+          { time: "01.12", timestamp: Date.now(), searches: 10, creates: 5, updates: 2, deletes: 0, totalMutations: 7 }
+        ]
+      },
+      topCollections: [{ collection: "sentinel-2", count: 5 }]
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  // Click on Collection Mutations card
+  const mutationsCard = screen.getByText(/30-Day Trend & Evolution/i);
+  mutationsCard.click();
+
+  expect(await screen.findByText(/STAC Catalog Mutations & Searches \(30-Day Evolution\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Daily Operations Timeline/i)).toBeInTheDocument();
+});
+
+test("renders S3 File Browser presigned downloads and most accessed file", async () => {
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: {
+      totalRequests: 85,
+      activeApps: 1,
+      byAppType: { "workspace-ui": { app_type: "workspace-ui", total_requests: 85, endpoints: {} } }
+    },
+    items: [
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "default",
+        app_type: "workspace-ui",
+        endpoint: "/public/README.txt",
+        method: "GET",
+        status_code: 200,
+        request_count: 55,
+        event_category: "public_file_share",
+        event_action: "presign",
+        event_name: "public/README.txt",
+        details_json: JSON.stringify({ bucket: "hub-test-ws1-xbucket", key: "public/README.txt" })
+      },
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "default",
+        app_type: "workspace-ui",
+        endpoint: "/public/data.nc",
+        method: "GET",
+        status_code: 200,
+        request_count: 30,
+        event_category: "public_file_share",
+        event_action: "presign",
+        event_name: "public/data.nc",
+        details_json: JSON.stringify({ bucket: "hub-test-ws1-xbucket", key: "public/data.nc" })
+      }
+    ],
+    trends: {
+      dailyHistory: [],
+      stacMutations: { points: [] },
+      topCollections: [],
+      fileBrowser: {
+        totalPresigned: 85,
+        points: [{ time: "02.12", date: "2026-12-02", timestamp: Date.now(), downloads: 85, uniqueFiles: 2 }],
+        topFiles: [{ key: "public/README.txt", count: 55 }]
+      }
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  expect(screen.getByText(/S3 File Browser & Public Downloads/i)).toBeInTheDocument();
+  expect(screen.getByText(/Total Presigned Downloads/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/85/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/README\.txt/i).length).toBeGreaterThan(0);
+  expect(screen.getByText(/Daily Presigned Downloads \(Last 30 Days\)/i)).toBeInTheDocument();
+});
+
+test("eoAPI block collapses when inactive and expands on click", async () => {
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: { totalRequests: 0, activeApps: 0, byAppType: {} },
+    items: [],
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  // Initially collapsed with "Inactive in this workspace"
+  expect(screen.getByText(/Inactive in this workspace/i)).toBeInTheDocument();
+  expect(screen.getByText(/Click to expand/i)).toBeInTheDocument();
+
+  // Click to expand
+  const expandBtn = screen.getByText(/Click to expand/i);
+  expandBtn.click();
+
+  // Now shows the suite details and a Collapse button
+  expect(await screen.findByText(/Collapse/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/Service Not Running or Idle/i).length).toBeGreaterThan(0);
 });

@@ -251,9 +251,170 @@ function generateQuarterlyReport(data = {}) {
   };
 }
 
+/**
+ * Generates an executive Quarterly Analytics and Service Usage Report in Markdown format.
+ */
+function generateAnalyticsQuarterlyReport(data = {}) {
+  const {
+    namespace = 'default',
+    quarter = null,
+    summary = {},
+    items = [],
+    trends = {}
+  } = data;
+
+  const now = new Date();
+  const currentQuarter = quarter || getQuarterName(now);
+  const generatedIso = now.toISOString();
+
+  const totalRequests = summary.totalRequests || items.reduce((acc, i) => acc + (i.request_count || 0), 0);
+  const activeApps = summary.activeApps || Object.keys(summary.byAppType || {}).length;
+
+  const dailyHistory = trends.dailyHistory || [];
+  const topCollections = trends.topCollections || [];
+
+  // STAC metrics
+  let totalStacSearches = 0;
+  let totalStacCreates = 0;
+  let totalStacUpdates = 0;
+  let totalStacDeletes = 0;
+  let totalTitilerRenders = 0;
+  let totalTipgQueries = 0;
+
+  for (const day of dailyHistory) {
+    if (day.stac) {
+      totalStacSearches += (day.stac.searches || 0);
+      totalStacCreates += (day.stac.creates || 0);
+      totalStacUpdates += (day.stac.updates || 0);
+      totalStacDeletes += (day.stac.deletes || 0);
+    }
+    if (day.titiler) {
+      totalTitilerRenders += (day.titiler.renders || 0);
+    }
+    if (day.tipg) {
+      totalTipgQueries += (day.tipg.queries || 0);
+    }
+  }
+
+  // Also include today's live items
+  for (const item of items) {
+    if (item.app_type === 'eoapi-stac') {
+      if (item.event_category === 'search') totalStacSearches += item.request_count || 0;
+      else if (item.method === 'POST') totalStacCreates += item.request_count || 0;
+      else if (item.method === 'PUT' || item.method === 'PATCH') totalStacUpdates += item.request_count || 0;
+      else if (item.method === 'DELETE') totalStacDeletes += item.request_count || 0;
+    } else if (item.app_type === 'eoapi-titiler') {
+      totalTitilerRenders += item.request_count || 0;
+    } else if (item.app_type === 'eoapi-tipg') {
+      totalTipgQueries += item.request_count || 0;
+    }
+  }
+
+  const totalStacMutations = totalStacCreates + totalStacUpdates + totalStacDeletes;
+
+  let md = '';
+  md += `# GitArgo Workspace Analytics & Service Access Report\n\n`;
+  md += `**Report Period:** ${currentQuarter}\n`;
+  md += `**Generated:** ${generatedIso}\n`;
+  md += `**Namespace / Workspace:** \`${namespace}\`\n`;
+  md += `**Active Ingress Applications:** ${activeApps} Services\n\n`;
+  md += `---\n\n`;
+
+  md += `## 1. Executive Usage Summary\n\n`;
+  md += `This report outlines workspace application traffic, STAC metadata collection access and mutations, dynamic raster tile rendering, and vector feature query volume aggregated from live telemetry and long-term S3 Parquet cold storage.\n\n`;
+
+  md += `| Service Access Metric | Recorded Volume | Primary Ingress Protocol | Operational Activity |\n`;
+  md += `| :--- | :--- | :--- | :--- |\n`;
+  md += `| **Total Evaluated Requests** | **${totalRequests.toLocaleString()} requests** | HTTP / REST | ${totalRequests > 0 ? 'Active Workload Traffic' : 'Idle / Inactive'} |\n`;
+  md += `| **STAC Catalog Searches** | ${totalStacSearches.toLocaleString()} queries | POST/GET /search | ${totalStacSearches > 0 ? 'Active Catalog Queries' : 'No Searches'} |\n`;
+  md += `| **STAC Collection Mutations** | ${totalStacMutations.toLocaleString()} operations | POST / PUT / DELETE | ${totalStacMutations > 0 ? `${totalStacCreates} creates, ${totalStacUpdates} updates, ${totalStacDeletes} deletes` : 'Catalog Static'} |\n`;
+  md += `| **Dynamic Raster Tile Renders** | ${totalTitilerRenders.toLocaleString()} renders | OGC / TiTiler | ${totalTitilerRenders > 0 ? 'Active Tile Engine' : 'Idle'} |\n`;
+  md += `| **Vector Feature Queries** | ${totalTipgQueries.toLocaleString()} queries | OGC Features / TiPg | ${totalTipgQueries > 0 ? 'Active Vector Queries' : 'Idle'} |\n`;
+  md += `| **Cold Parquet Historical Days** | ${dailyHistory.length} recorded partitions | S3 Hive Partitions | Cold Archive Enabled |\n\n`;
+
+  md += `## 2. eoAPI Geospatial Suite Activity\n\n`;
+  md += `### STAC Catalog Operations\n`;
+  md += `- **New Collections Ingested (POST):** ${totalStacCreates}\n`;
+  md += `- **Collection Updates (PUT/PATCH):** ${totalStacUpdates}\n`;
+  md += `- **Collection Deletions (DELETE):** ${totalStacDeletes}\n`;
+  md += `- **Catalog Item Searches:** ${totalStacSearches}\n\n`;
+
+  if (topCollections.length > 0) {
+    md += `### Most Accessed STAC Collections\n\n`;
+    md += `| Collection Identifier | Total Requests | Access Share |\n`;
+    md += `| :--- | :--- | :--- |\n`;
+    const totalColAccess = topCollections.reduce((acc, c) => acc + c.count, 0) || 1;
+    for (const c of topCollections.slice(0, 10)) {
+      const share = ((c.count / totalColAccess) * 100).toFixed(1);
+      md += `| \`${c.collection}\` | ${c.count.toLocaleString()} | ${share}% |\n`;
+    }
+    md += `\n`;
+  }
+
+  md += `## 3. Application Traffic Distribution\n\n`;
+  const byAppType = summary.byAppType || {};
+  if (Object.keys(byAppType).length > 0) {
+    md += `| Application Service | Total Requests | Share of Traffic |\n`;
+    md += `| :--- | :--- | :--- |\n`;
+    for (const [app, stats] of Object.entries(byAppType)) {
+      const share = totalRequests > 0 ? ((stats.total_requests / totalRequests) * 100).toFixed(1) : '0.0';
+      md += `| \`${app}\` | ${stats.total_requests.toLocaleString()} | ${share}% |\n`;
+    }
+    md += `\n`;
+  } else {
+    md += `*No active ingress application requests detected in this workspace namespace during this quarter.*\n\n`;
+  }
+
+  // 4. S3 File Browser & Public Sharing
+  const topFiles = trends.fileBrowser?.topFiles || [];
+  const totalPresignedDownloads = trends.fileBrowser?.totalPresigned || 0;
+  if (totalPresignedDownloads > 0 || topFiles.length > 0) {
+    md += `## 4. S3 File Browser & Public Data Sharing (workspace-ui)\n\n`;
+    md += `- **Total Presigned Downloads:** ${totalPresignedDownloads.toLocaleString()} file downloads\n`;
+    md += `- **Unique Public Files Accessed:** ${topFiles.length} files\n\n`;
+    if (topFiles.length > 0) {
+      md += `| Public S3 File Key | Presigned Downloads |\n`;
+      md += `| :--- | :--- |\n`;
+      for (const f of topFiles.slice(0, 10)) {
+        md += `| \`${f.key}\` | ${f.count.toLocaleString()} |\n`;
+      }
+      md += `\n`;
+    }
+  }
+
+  md += `## 5. Recommendations for Service & Catalog Scaling\n\n`;
+  if (totalRequests === 0) {
+    md += `1. **Undeployed / Idle Namespace:** No active ingress services were detected in namespace \`${namespace}\`. Ensure services (e.g. STAC or TiTiler) are deployed if this workspace is intended to serve API requests.\n`;
+    md += `2. **Ingress Routing:** Verify that Traefik IngressRoutes are configured with the matching namespace prefix.\n`;
+  } else {
+    if (totalStacSearches > 10000) {
+      md += `1. **STAC Search Indexing:** High search query volume detected (${totalStacSearches.toLocaleString()}). Ensure database spatial/temporal indexes on \`items\` table in PostgreSQL are optimized.\n`;
+    }
+    if (totalTitilerRenders > 50000) {
+      md += `2. **Raster Tile Caching:** Heavy dynamic tile rendering observed (${totalTitilerRenders.toLocaleString()}). Consider enabling CloudFront or Cloudflare CDN caching on \`/cog/tiles\` endpoints to reduce backend CPU and egress.\n`;
+    }
+    md += `3. **Parquet Cold Storage Retention:** Continue daily automated Hive-partition archiving to preserve analytical history across quarters.\n`;
+  }
+  md += `\n`;
+
+  return {
+    markdown: md,
+    metadata: {
+      quarter: currentQuarter,
+      generatedAt: generatedIso,
+      namespace,
+      totalRequests,
+      activeApps,
+      stacSearches: totalStacSearches,
+      stacMutations: totalStacMutations
+    }
+  };
+}
+
 module.exports = {
   formatUptimeText,
   formatBytesText,
   getQuarterName,
-  generateQuarterlyReport
+  generateQuarterlyReport,
+  generateAnalyticsQuarterlyReport
 };

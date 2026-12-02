@@ -73,3 +73,16 @@ export const getOperationsQuarterlyReport = async (
   });
   return response.data;
 };
+
+/**
+ * Fetches quarterly analytics and service access report in Markdown.
+ */
+export const getAnalyticsQuarterlyReport = async (
+  namespace?: string,
+  quarter?: string
+): Promise<OperationsReportResponse> => {
+  const response = await api.get<OperationsReportResponse>("/telemetry/analytics/report", {
+    params: { namespace, quarter, format: "json" }
+  });
+  return response.data;
+};

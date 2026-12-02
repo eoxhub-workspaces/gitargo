@@ -33,7 +33,7 @@ Please implement a new GitArgo Analytics plugin according to the specifications 
    - `event_action` (string)
    - `event_name` (string)
    - `details_json` (stringified JSON)
-3. Include graceful fallback: if the metric source is temporarily unreachable, return a baseline idle record rather than throwing an unhandled exception.
+3. Inactive/Idle Services: If an application is not deployed, inactive, or has received 0 requests in the window, return an empty array `[]` rather than synthetic `status_code: 200` records. This allows the UI and Parquet cold storage to accurately represent the 'Service Not Running or Idle' state without polluting access metrics.
 4. Register the plugin in `services/api/lib/plugins/index.js`.
 5. Add a test case in `services/api/lib/extractors/extractors.test.js` verifying `extractMetrics`.
 6. Run `npm test` in `services/api` to ensure all tests pass.
@@ -55,3 +55,5 @@ When an agent writes a new plugin, it must observe the following constraints:
    - Do not invent extra top-level fields on the record object, because Parquet files require a uniform schema across all plugins. Extra metadata goes inside `details_json`.
 4. **Registration:**
    - The plugin must be imported and added to the `plugins` array in `services/api/lib/plugins/index.js`.
+5. **No Fake Status Codes:**
+   - Do not emit synthetic HTTP 200 heartbeat records when services are not deployed. Status and health are tracked by the Operations Dashboard, whereas Analytics tracks real service access. Inactive services return `[]`.

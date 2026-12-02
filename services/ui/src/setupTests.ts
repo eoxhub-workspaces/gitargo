@@ -70,6 +70,18 @@ vi.mock("./utils/api", async (importOriginal) => {
         expiringCertsCount: 0,
         criticalVulnsCount: 0
       }
+    }),
+    getAnalyticsQuarterlyReport: vi.fn().mockResolvedValue({
+      markdown: "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
+      metadata: {
+        quarter: "Q4 2026",
+        generatedAt: new Date().toISOString(),
+        namespace: "default",
+        totalRequests: 120,
+        activeApps: 2,
+        stacSearches: 45,
+        stacMutations: 6
+      }
     })
   };
 });

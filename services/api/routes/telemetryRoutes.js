@@ -6,9 +6,10 @@ const {
   deleteHistoricTelemetry,
   getTelemetryS3Client,
   getTelemetryBucket,
-  getOperationsTrends
+  getOperationsTrends,
+  getAnalyticsTrends
 } = require('../lib/telemetryArchiver');
-const { generateQuarterlyReport } = require('../lib/reportGenerator');
+const { generateQuarterlyReport, generateAnalyticsQuarterlyReport } = require('../lib/reportGenerator');
 
 function createTelemetryRouter(ctx = {}) {
   const router = express.Router();
@@ -147,6 +148,8 @@ function createTelemetryRouter(ctx = {}) {
         byAppType[r.app_type].endpoints[ep] = (byAppType[r.app_type].endpoints[ep] || 0) + (r.request_count || 0);
       }
 
+      const trends = await getAnalyticsTrends(namespace, '30d', records);
+
       res.json({
         summary: {
           totalRequests,
@@ -154,6 +157,7 @@ function createTelemetryRouter(ctx = {}) {
           byAppType
         },
         items: records,
+        trends,
         coldStorage: {
           enabled: Boolean(s3Client && bucket),
           bucket: bucket || null
@@ -163,6 +167,67 @@ function createTelemetryRouter(ctx = {}) {
     } catch (err) {
       console.error('[TELEMETRY] Failed to fetch analytics metrics:', err.message);
       res.status(500).json({ error: 'Failed to fetch analytics telemetry: ' + err.message });
+    }
+  });
+
+  /**
+   * GET /api/telemetry/analytics/report
+   * Generates a quarterly analytics and service usage report in Markdown.
+   */
+  router.get('/analytics/report', async (req, res) => {
+    try {
+      const namespace = req.query.namespace || process.env.ARGO_NAMESPACE || 'default';
+      const quarter = req.query.quarter || null;
+      const format = req.query.format || 'json';
+      const download = req.query.download === 'true';
+
+      const records = await extractAnalyticsMetrics(namespace, {
+        coreV1Api,
+        customObjectsApi
+      });
+      const trends = await getAnalyticsTrends(namespace, '90d', records);
+
+      const byAppType = {};
+      let totalRequests = 0;
+      for (const r of records) {
+        if (!byAppType[r.app_type]) {
+          byAppType[r.app_type] = {
+            app_type: r.app_type,
+            total_requests: 0,
+            endpoints: {}
+          };
+        }
+        byAppType[r.app_type].total_requests += r.request_count || 0;
+        totalRequests += r.request_count || 0;
+      }
+
+      const summary = {
+        totalRequests,
+        activeApps: Object.keys(byAppType).length,
+        byAppType
+      };
+
+      const reportResult = generateAnalyticsQuarterlyReport({
+        namespace,
+        quarter,
+        summary,
+        items: records,
+        trends
+      });
+
+      if (download || format === 'markdown') {
+        const safeQuarter = (reportResult.metadata?.quarter || 'quarter').replace(/\s+/g, '-').toLowerCase();
+        res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+        if (download) {
+          res.setHeader('Content-Disposition', `attachment; filename="analytics-report-${safeQuarter}.md"`);
+        }
+        return res.send(reportResult.markdown);
+      }
+
+      res.json(reportResult);
+    } catch (err) {
+      console.error('[TELEMETRY] Failed to generate analytics quarterly report:', err.message);
+      res.status(500).json({ error: 'Failed to generate analytics quarterly report: ' + err.message });
     }
   });
 
@@ -194,11 +259,13 @@ function createTelemetryRouter(ctx = {}) {
       const type = req.body?.type || 'all';
       const rearchive = req.body?.rearchive !== false;
       const backfillDays = parseInt(req.body?.backfillDays || '10', 10);
+      const namespace = req.body?.namespace || req.query?.namespace || process.env.ARGO_NAMESPACE || 'default';
 
       const result = await deleteHistoricTelemetry({
         type,
         rearchive,
         backfillDays,
+        namespace,
         k8sContext: { coreV1Api, customObjectsApi }
       });
       res.json(result);

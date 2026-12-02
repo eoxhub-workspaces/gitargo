@@ -77,6 +77,35 @@ async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = 50
   }
 }
 
+/**
+ * Queries Loki query_range endpoint for raw log stream entries (resultType: streams).
+ */
+async function queryLokiLogs(query, startMs, endMs, limit = 5000, timeoutMs = 5000) {
+  const baseURL = await discoverLokiUrl();
+  try {
+    const sNs = `${BigInt(Math.floor(startMs)) * 1000000n}`;
+    const eNs = `${BigInt(Math.floor(endMs)) * 1000000n}`;
+    const params = {
+      query,
+      start: sNs,
+      end: eNs,
+      limit
+    };
+    const response = await axios.get(`${baseURL}/loki/api/v1/query_range`, {
+      params,
+      headers: getLokiHeaders(),
+      timeout: timeoutMs
+    });
+    if (response.data && response.data.status === 'success') {
+      return response.data.data;
+    }
+    return null;
+  } catch (err) {
+    console.debug(`[LOKI] Log stream query failed for "${query}":`, err.message);
+    return null;
+  }
+}
+
 function simplifyPodName(podName) {
   if (!podName || podName === 'unknown') return '';
   // Strip standard deployment hash suffix: -[a-z0-9]{8,10}-[a-z0-9]{4,6}$
@@ -220,6 +249,7 @@ async function getPodLogErrorsForDay(namespace, targetTimeMs) {
 module.exports = {
   discoverLokiUrl,
   queryLokiRange,
+  queryLokiLogs,
   simplifyPodName,
   getLokiErrorTrends,
   getPodLogErrorsForDay

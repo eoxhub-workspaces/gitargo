@@ -1,10 +1,12 @@
 const eoapiPlugin = require('./eoapiPlugin');
 const matomoPlugin = require('./matomoPlugin');
+const workspaceUiPlugin = require('./workspaceUiPlugin');
 
 // Registry of application analytics plugins
 const plugins = [
   eoapiPlugin,
-  matomoPlugin
+  matomoPlugin,
+  workspaceUiPlugin
 ];
 
 /**

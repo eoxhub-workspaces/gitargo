@@ -285,6 +285,7 @@ async function deleteHistoricTelemetry(options = {}) {
   const {
     s3Client = getTelemetryS3Client(),
     bucket = getTelemetryBucket(),
+    namespace = process.env.ARGO_NAMESPACE || 'default',
     type = 'all', // 'all', 'operations', 'analytics'
     rearchive = true,
     backfillDays = BACKFILL_DAYS,
@@ -347,6 +348,7 @@ async function deleteHistoricTelemetry(options = {}) {
     rearchiveResult = await archiveTelemetry({
       s3Client,
       bucket,
+      namespace,
       backfillDays,
       k8sContext,
       force: true
@@ -791,6 +793,276 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
   return trends;
 }
 
+/**
+ * Reads multi-day historical analytics trends from cold Parquet S3 files.
+ * Aggregates STAC collection mutations, searches, raster/vector accesses, and traffic by application.
+ */
+async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []) {
+  const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const trends = {
+    dailyHistory: [],
+    stacMutations: { points: [] },
+    topCollections: [],
+    fileBrowser: { totalPresigned: 0, points: [], topFiles: [] }
+  };
+
+  const s3Client = getTelemetryS3Client();
+  const bucket = getTelemetryBucket();
+
+  let parquet = null;
+  try {
+    parquet = require('parquetjs-lite');
+  } catch (e) {
+    // Parquet reader not installed in this environment
+  }
+
+  const now = Date.now();
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const days = timeRange === '90d' ? 90 : 30;
+
+  const offsets = [];
+  for (let offset = days - 1; offset >= 0; offset--) {
+    offsets.push(offset);
+  }
+
+  if (s3Client && bucket && parquet && parquet.ParquetReader) {
+    const readAnalyticsDay = async (offset) => {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dateStr = targetDate.toISOString().slice(0, 10);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      const analyticsKey = getPartitionKey('analytics', targetDate);
+
+      try {
+        const getRes = await s3Client.send(new GetObjectCommand({
+          Bucket: bucket,
+          Key: analyticsKey
+        }));
+
+        const chunks = [];
+        for await (const chunk of getRes.Body) {
+          chunks.push(chunk);
+        }
+        const buffer = Buffer.concat(chunks);
+
+        const reader = await parquet.ParquetReader.openBuffer(buffer);
+        const cursor = reader.getCursor();
+        let record = null;
+        let dayTotal = 0;
+        const byAppType = {};
+        const stac = {
+          searches: 0,
+          creates: 0,
+          updates: 0,
+          deletes: 0,
+          totalMutations: 0,
+          collections: {}
+        };
+        const titiler = { renders: 0, layers: {} };
+        const tipg = { queries: 0, collections: {} };
+        const fileBrowser = { totalPresigned: 0, files: {} };
+
+        while ((record = await cursor.next())) {
+          if (record.namespace && record.namespace !== targetNs) {
+            continue;
+          }
+
+          const count = Number(record.request_count || 0);
+          dayTotal += count;
+
+          const app = record.app_type || 'unknown';
+          byAppType[app] = (byAppType[app] || 0) + count;
+
+          if (app === 'eoapi-stac') {
+            if (record.event_category === 'collection_access') {
+              const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
+              stac.collections[colName] = (stac.collections[colName] || 0) + count;
+
+              if (record.method === 'POST' || record.event_action === 'POST') stac.creates += count;
+              else if (record.method === 'PUT' || record.method === 'PATCH' || record.event_action === 'PUT') stac.updates += count;
+              else if (record.method === 'DELETE' || record.event_action === 'DELETE') stac.deletes += count;
+            } else if (record.event_category === 'search' || (record.endpoint && record.endpoint.includes('/search'))) {
+              stac.searches += count;
+            }
+          } else if (app === 'eoapi-titiler') {
+            titiler.renders += count;
+            const lName = record.event_name || (record.endpoint ? record.endpoint.replace('/tiles/', '') : 'raster');
+            titiler.layers[lName] = (titiler.layers[lName] || 0) + count;
+          } else if (app === 'eoapi-tipg') {
+            tipg.queries += count;
+            const cName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'vector');
+            tipg.collections[cName] = (tipg.collections[cName] || 0) + count;
+          } else if (app === 'workspace-ui') {
+            const fName = record.event_name || record.endpoint || 'public';
+            fileBrowser.files[fName] = (fileBrowser.files[fName] || 0) + count;
+            fileBrowser.totalPresigned += count;
+          }
+        }
+        await reader.close();
+
+        stac.totalMutations = stac.creates + stac.updates + stac.deletes;
+
+        // If this is today (offset 0), always merge today's live records so fresh hits are included immediately
+        if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
+          for (const record of liveRecords) {
+            const count = Number(record.request_count || 0);
+            const app = record.app_type || 'unknown';
+            byAppType[app] = Math.max(byAppType[app] || 0, count);
+
+            if (app === 'eoapi-stac') {
+              if (record.event_category === 'collection_access') {
+                const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
+                stac.collections[colName] = Math.max(stac.collections[colName] || 0, count);
+                if (record.method === 'POST') stac.creates = Math.max(stac.creates, count);
+                else if (record.method === 'PUT' || record.method === 'PATCH') stac.updates = Math.max(stac.updates, count);
+                else if (record.method === 'DELETE') stac.deletes = Math.max(stac.deletes, count);
+              } else if (record.event_category === 'search') {
+                stac.searches = Math.max(stac.searches, count);
+              }
+            } else if (app === 'workspace-ui') {
+              const fName = record.event_name || record.endpoint || 'public';
+              const existingCount = fileBrowser.files[fName] || 0;
+              if (count > existingCount) {
+                fileBrowser.totalPresigned += (count - existingCount);
+                fileBrowser.files[fName] = count;
+              }
+            }
+          }
+          stac.totalMutations = stac.creates + stac.updates + stac.deletes;
+          dayTotal = Math.max(dayTotal, Object.values(byAppType).reduce((a, b) => a + b, 0));
+        }
+
+        return {
+          date: dateStr,
+          label: dayLabel,
+          timestamp: targetDate.getTime(),
+          totalRequests: dayTotal,
+          byAppType,
+          stac,
+          titiler,
+          tipg,
+          fileBrowser,
+          source: 'parquet'
+        };
+      } catch (err) {
+        // Fallback for today (offset 0): merge today's live records if Parquet archive isn't written yet
+        if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
+          let dayTotal = 0;
+          const byAppType = {};
+          const stac = { searches: 0, creates: 0, updates: 0, deletes: 0, totalMutations: 0, collections: {} };
+          const titiler = { renders: 0, layers: {} };
+          const tipg = { queries: 0, collections: {} };
+          const fileBrowser = { totalPresigned: 0, files: {} };
+
+          for (const record of liveRecords) {
+            const count = Number(record.request_count || 0);
+            dayTotal += count;
+            const app = record.app_type || 'unknown';
+            byAppType[app] = (byAppType[app] || 0) + count;
+
+            if (app === 'eoapi-stac') {
+              if (record.event_category === 'collection_access') {
+                const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
+                stac.collections[colName] = (stac.collections[colName] || 0) + count;
+                if (record.method === 'POST') stac.creates += count;
+                else if (record.method === 'PUT' || record.method === 'PATCH') stac.updates += count;
+                else if (record.method === 'DELETE') stac.deletes += count;
+              } else if (record.event_category === 'search') {
+                stac.searches += count;
+              }
+            } else if (app === 'workspace-ui') {
+              const fName = record.event_name || record.endpoint || 'public';
+              fileBrowser.files[fName] = (fileBrowser.files[fName] || 0) + count;
+              fileBrowser.totalPresigned += count;
+            }
+          }
+          stac.totalMutations = stac.creates + stac.updates + stac.deletes;
+
+          return {
+            date: dateStr,
+            label: dayLabel,
+            timestamp: targetDate.getTime(),
+            totalRequests: dayTotal,
+            byAppType,
+            stac,
+            titiler,
+            tipg,
+            fileBrowser,
+            source: 'live'
+          };
+        }
+
+        return {
+          date: dateStr,
+          label: dayLabel,
+          timestamp: targetDate.getTime(),
+          totalRequests: 0,
+          byAppType: {},
+          stac: { searches: 0, creates: 0, updates: 0, deletes: 0, totalMutations: 0, collections: {} },
+          titiler: { renders: 0, layers: {} },
+          tipg: { queries: 0, collections: {} },
+          fileBrowser: { totalPresigned: 0, files: {} },
+          source: 'none'
+        };
+      }
+    };
+
+    const dayResults = await Promise.all(offsets.map(readAnalyticsDay));
+    trends.dailyHistory = dayResults.filter(d => d.source === 'parquet' || d.source === 'live');
+
+    // Build chronological timelines and aggregate file browser downloads
+    const allCollectionsMap = {};
+    const allFilesMap = {};
+    let total30DayPresigned = 0;
+
+    for (const d of dayResults) {
+      trends.stacMutations.points.push({
+        time: d.label,
+        timestamp: d.timestamp,
+        searches: d.stac.searches,
+        creates: d.stac.creates,
+        updates: d.stac.updates,
+        deletes: d.stac.deletes,
+        totalMutations: d.stac.totalMutations
+      });
+
+      if (d.stac.collections) {
+        for (const [col, cCount] of Object.entries(d.stac.collections)) {
+          allCollectionsMap[col] = (allCollectionsMap[col] || 0) + cCount;
+        }
+      }
+
+      if (d.fileBrowser) {
+        total30DayPresigned += d.fileBrowser.totalPresigned || 0;
+        if (d.fileBrowser.files) {
+          for (const [fKey, fCount] of Object.entries(d.fileBrowser.files)) {
+            allFilesMap[fKey] = (allFilesMap[fKey] || 0) + fCount;
+          }
+        }
+      }
+    }
+
+    trends.topCollections = Object.entries(allCollectionsMap)
+      .sort((a, b) => b[1] - a[1])
+      .map(([collection, count]) => ({ collection, count }));
+
+    trends.fileBrowser = {
+      totalPresigned: total30DayPresigned,
+      points: dayResults.map(d => ({
+        time: d.label,
+        date: d.date,
+        timestamp: d.timestamp,
+        downloads: d.fileBrowser?.totalPresigned || 0,
+        uniqueFiles: Object.keys(d.fileBrowser?.files || {}).length
+      })),
+      topFiles: Object.entries(allFilesMap)
+        .sort((a, b) => b[1] - a[1])
+        .map(([key, count]) => ({ key, count }))
+    };
+  }
+
+  return trends;
+}
+
 module.exports = {
   getTelemetryBucket,
   getTelemetryS3Client,
@@ -799,5 +1071,6 @@ module.exports = {
   archiveTelemetry,
   deleteHistoricTelemetry,
   initTelemetryScheduler,
-  getOperationsTrends
+  getOperationsTrends,
+  getAnalyticsTrends
 };
