@@ -33,7 +33,7 @@ function createTelemetryRouter(ctx = {}) {
 
       const s3Client = getTelemetryS3Client();
       const bucket = getTelemetryBucket();
-      const trends = await getOperationsTrends(namespace, timeRange);
+      const trends = await getOperationsTrends(namespace, timeRange, records);
 
       const activeFailing = records.filter(r => r.is_failing);
       const crashLooping = records.filter(r => r.is_crashloop);

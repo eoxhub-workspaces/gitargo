@@ -241,10 +241,26 @@ async function extractOperationsMetrics(namespace, options = {}) {
 
       const containerStatuses = pod.status?.containerStatuses || [{ name: 'main', restartCount: 0 }];
 
+      // Check if this is a JupyterLab session pod (jupyter-<username>-worker)
+      let jupyterUser = null;
+      if (podName.startsWith('jupyter-')) {
+        const jMatch = podName.match(/^jupyter-(.+?)(?:-worker)?$/);
+        jupyterUser = pod.metadata?.labels?.['hub.jupyter.org/username'] || (jMatch ? jMatch[1] : 'user');
+      }
+
       for (const cs of containerStatuses) {
         const cName = cs.name || 'main';
         let restartCount = cs.restartCount || 0;
         const vuln = vulnsByContainer[cName] || { critical: 0, high: 0, medium: 0, low: 0 };
+
+        // Extract container resource requests and limits from spec
+        const containerSpec = pod.spec?.containers?.find(c => c.name === cName) || pod.spec?.containers?.[0];
+        const resources = containerSpec?.resources || {};
+        const cpuRequest = resources.requests?.cpu ? String(resources.requests.cpu) : '';
+        const cpuLimit = resources.limits?.cpu ? String(resources.limits.cpu) : '';
+        const memRequest = resources.requests?.memory ? String(resources.requests.memory) : '';
+        const memLimit = resources.limits?.memory ? String(resources.limits.memory) : '';
+        const gpuLimit = resources.limits?.['nvidia.com/gpu'] ? String(resources.limits['nvidia.com/gpu']) : '';
 
         // Query Prometheus for container CPU
         const cpuQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}[5m]))`;
@@ -338,7 +354,13 @@ async function extractOperationsMetrics(namespace, options = {}) {
           image_version: String(imageVersion),
           is_ready: Boolean(isReady),
           avg_response_time_ms: Number(responseTimeMs),
-          egress_bytes: Number(podEgressBytes || 0)
+          egress_bytes: Number(podEgressBytes || 0),
+          jupyter_user: jupyterUser,
+          cpu_request: cpuRequest,
+          cpu_limit: cpuLimit,
+          memory_request: memRequest,
+          memory_limit: memLimit,
+          gpu_limit: gpuLimit
         });
       }
     }
@@ -366,7 +388,13 @@ async function extractOperationsMetrics(namespace, options = {}) {
       image_version: 'unknown',
       is_ready: true,
       avg_response_time_ms: 0,
-      egress_bytes: 0
+      egress_bytes: 0,
+      jupyter_user: null,
+      cpu_request: '',
+      cpu_limit: '',
+      memory_request: '',
+      memory_limit: '',
+      gpu_limit: ''
     });
   }
 
@@ -411,7 +439,13 @@ async function extractOperationsMetrics(namespace, options = {}) {
         image_version: 'unknown',
         is_ready: false,
         avg_response_time_ms: 0,
-        egress_bytes: 0
+        egress_bytes: 0,
+        jupyter_user: errPod.startsWith('jupyter-') ? (errPod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user') : null,
+        cpu_request: '',
+        cpu_limit: '',
+        memory_request: '',
+        memory_limit: '',
+        gpu_limit: ''
       });
     }
   }

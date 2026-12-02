@@ -366,7 +366,7 @@ async function deleteHistoricTelemetry(options = {}) {
 /**
  * Reads historical trend metrics from cold Parquet S3 files and Loki log error rates.
  */
-async function getOperationsTrends(namespace, timeRange = '24h') {
+async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = []) {
   const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
   const isDaily = timeRange === '30d' || timeRange === 'daily' || timeRange === '90d';
   const trends = {
@@ -436,6 +436,7 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
         const podImages = {};
         const podLatencies = {};
         const podEgress = {};
+        const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: new Set() };
 
         while ((record = await cursor.next())) {
           dayPods++;
@@ -485,8 +486,69 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
               podErrors[cleanPod] = (podErrors[cleanPod] || 0) + errCount;
             }
           }
+
+          if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
+            jupyter.sessions++;
+            const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
+            jupyter.users.add(u);
+
+            if (record.cpu_limit) {
+              const str = String(record.cpu_limit).trim();
+              const v = parseFloat(str);
+              if (!isNaN(v)) {
+                jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+              }
+            }
+            if (record.memory_limit) {
+              const str = String(record.memory_limit).trim();
+              const num = parseFloat(str);
+              if (!isNaN(num)) {
+                if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
+                else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
+                else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
+                else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
+              }
+            }
+            if (record.gpu_limit) {
+              const g = parseInt(String(record.gpu_limit), 10);
+              if (!isNaN(g)) jupyter.gpus += g;
+            }
+          }
         }
         await reader.close();
+
+        // If this is today (offset 0), merge today's live records so fresh sessions are included immediately
+        if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
+          for (const record of liveRecords) {
+            if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
+              const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
+              if (!jupyter.users.has(u)) {
+                jupyter.sessions++;
+                jupyter.users.add(u);
+
+                if (record.cpu_limit) {
+                  const str = String(record.cpu_limit).trim();
+                  const v = parseFloat(str);
+                  if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+                }
+                if (record.memory_limit) {
+                  const str = String(record.memory_limit).trim();
+                  const num = parseFloat(str);
+                  if (!isNaN(num)) {
+                    if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
+                    else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
+                    else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
+                    else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
+                  }
+                }
+                if (record.gpu_limit) {
+                  const g = parseInt(String(record.gpu_limit), 10);
+                  if (!isNaN(g)) jupyter.gpus += g;
+                }
+              }
+            }
+          }
+        }
 
         const avgLatencyMs = latencySamples > 0 ? Number((totalLatencyMs / latencySamples).toFixed(1)) : 0;
 
@@ -512,9 +574,75 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
             low: dayLow
           },
           podErrors,
+          jupyter: {
+            sessions: jupyter.sessions,
+            cpuLimit: Number(jupyter.cpuLimit.toFixed(1)),
+            memLimitGb: Number(jupyter.memLimitGb.toFixed(1)),
+            gpus: jupyter.gpus,
+            users: Array.from(jupyter.users)
+          },
           source: 'parquet'
         };
       } catch (err) {
+        if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
+          const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: new Set() };
+          for (const record of liveRecords) {
+            if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
+              const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
+              if (!jupyter.users.has(u)) {
+                jupyter.sessions++;
+                jupyter.users.add(u);
+                if (record.cpu_limit) {
+                  const str = String(record.cpu_limit).trim();
+                  const v = parseFloat(str);
+                  if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+                }
+                if (record.memory_limit) {
+                  const str = String(record.memory_limit).trim();
+                  const num = parseFloat(str);
+                  if (!isNaN(num)) {
+                    if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
+                    else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
+                    else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
+                    else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
+                  }
+                }
+                if (record.gpu_limit) {
+                  const g = parseInt(String(record.gpu_limit), 10);
+                  if (!isNaN(g)) jupyter.gpus += g;
+                }
+              }
+            }
+          }
+
+          return {
+            date: dateStr,
+            label: dayLabel,
+            timestamp: targetDate.getTime(),
+            activePods: liveRecords.length,
+            errorCount: 0,
+            restartCount: 0,
+            cpuCores: 0,
+            memoryMb: 0,
+            avgResponseTimeMs: 0,
+            unreadyContainers: 0,
+            podImages: {},
+            podLatencies: {},
+            totalEgressBytes: 0,
+            podEgress: {},
+            vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
+            podErrors: {},
+            jupyter: {
+              sessions: jupyter.sessions,
+              cpuLimit: Number(jupyter.cpuLimit.toFixed(1)),
+              memLimitGb: Number(jupyter.memLimitGb.toFixed(1)),
+              gpus: jupyter.gpus,
+              users: Array.from(jupyter.users)
+            },
+            source: 'live'
+          };
+        }
+
         return {
           date: dateStr,
           label: dayLabel,
@@ -532,13 +660,27 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
           podEgress: {},
           vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
           podErrors: {},
+          jupyter: { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: [] },
           source: 'none'
         };
       }
     };
 
     dayResults = await Promise.all(offsets.map(readDay));
-    trends.dailyHistory = dayResults.filter(d => d.source === 'parquet');
+    trends.dailyHistory = dayResults.filter(d => d.source === 'parquet' || d.source === 'live');
+
+    trends.jupyterSessions = {
+      points: dayResults.map(d => ({
+        time: d.label,
+        date: d.date,
+        timestamp: d.timestamp,
+        sessions: d.jupyter?.sessions || 0,
+        cpuLimit: d.jupyter?.cpuLimit || 0,
+        memLimitGb: d.jupyter?.memLimitGb || 0,
+        gpus: d.jupyter?.gpus || 0,
+        usersCount: (d.jupyter?.users || []).length
+      }))
+    };
   }
 
   // 2. If daily / 30-day mode:
@@ -790,6 +932,25 @@ async function getOperationsTrends(namespace, timeRange = '24h') {
     };
   }
 
+  if (!trends.jupyterSessions) {
+    trends.jupyterSessions = {
+      points: offsets.map(offset => {
+        const d = new Date(now - offset * ONE_DAY_MS);
+        const dayLabel = `${String(d.getUTCDate()).padStart(2, '0')}.${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+        return {
+          time: dayLabel,
+          date: d.toISOString().slice(0, 10),
+          timestamp: d.getTime(),
+          sessions: 0,
+          cpuLimit: 0,
+          memLimitGb: 0,
+          gpus: 0,
+          usersCount: 0
+        };
+      })
+    };
+  }
+
   return trends;
 }
 
@@ -860,6 +1021,7 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
         const titiler = { renders: 0, layers: {} };
         const tipg = { queries: 0, collections: {} };
         const fileBrowser = { totalPresigned: 0, files: {} };
+        const matomo = { visits: 0, pageviews: 0, uniqueVisitors: 0, events: 0, pages: {}, eventsMap: {} };
 
         while ((record = await cursor.next())) {
           if (record.namespace && record.namespace !== targetNs) {
@@ -895,6 +1057,22 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             const fName = record.event_name || record.endpoint || 'public';
             fileBrowser.files[fName] = (fileBrowser.files[fName] || 0) + count;
             fileBrowser.totalPresigned += count;
+          } else if (app === 'matomo-spa') {
+            if (record.event_category === 'visit_summary') {
+              let details = {};
+              try { details = JSON.parse(record.details_json || '{}'); } catch (e) {}
+              matomo.visits += Number(details.nb_visits || count || 0);
+              matomo.uniqueVisitors = Math.max(matomo.uniqueVisitors, Number(details.nb_uniq_visitors || 0));
+              matomo.pageviews += Number(details.nb_actions || 0);
+            } else if (record.event_category === 'pageview') {
+              const url = record.event_name || record.endpoint || '/';
+              matomo.pages[url] = (matomo.pages[url] || 0) + count;
+              matomo.pageviews += count;
+            } else if (record.event_category === 'custom_event') {
+              const cat = record.event_name || 'event';
+              matomo.eventsMap[cat] = (matomo.eventsMap[cat] || 0) + count;
+              matomo.events += count;
+            }
           }
         }
         await reader.close();
@@ -925,6 +1103,22 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
                 fileBrowser.totalPresigned += (count - existingCount);
                 fileBrowser.files[fName] = count;
               }
+            } else if (app === 'matomo-spa') {
+              if (record.event_category === 'visit_summary') {
+                let details = {};
+                try { details = JSON.parse(record.details_json || '{}'); } catch (e) {}
+                matomo.visits = Math.max(matomo.visits, Number(details.nb_visits || count || 0));
+                matomo.uniqueVisitors = Math.max(matomo.uniqueVisitors, Number(details.nb_uniq_visitors || 0));
+                matomo.pageviews = Math.max(matomo.pageviews, Number(details.nb_actions || 0));
+              } else if (record.event_category === 'pageview') {
+                const url = record.event_name || record.endpoint || '/';
+                matomo.pages[url] = Math.max(matomo.pages[url] || 0, count);
+                matomo.pageviews = Math.max(matomo.pageviews, count);
+              } else if (record.event_category === 'custom_event') {
+                const cat = record.event_name || 'event';
+                matomo.eventsMap[cat] = Math.max(matomo.eventsMap[cat] || 0, count);
+                matomo.events = Math.max(matomo.events, count);
+              }
             }
           }
           stac.totalMutations = stac.creates + stac.updates + stac.deletes;
@@ -941,6 +1135,7 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           titiler,
           tipg,
           fileBrowser,
+          matomo,
           source: 'parquet'
         };
       } catch (err) {
@@ -952,6 +1147,7 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           const titiler = { renders: 0, layers: {} };
           const tipg = { queries: 0, collections: {} };
           const fileBrowser = { totalPresigned: 0, files: {} };
+          const matomo = { visits: 0, pageviews: 0, uniqueVisitors: 0, events: 0, pages: {}, eventsMap: {} };
 
           for (const record of liveRecords) {
             const count = Number(record.request_count || 0);
@@ -973,6 +1169,22 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
               const fName = record.event_name || record.endpoint || 'public';
               fileBrowser.files[fName] = (fileBrowser.files[fName] || 0) + count;
               fileBrowser.totalPresigned += count;
+            } else if (app === 'matomo-spa') {
+              if (record.event_category === 'visit_summary') {
+                let details = {};
+                try { details = JSON.parse(record.details_json || '{}'); } catch (e) {}
+                matomo.visits += Number(details.nb_visits || count || 0);
+                matomo.uniqueVisitors = Math.max(matomo.uniqueVisitors, Number(details.nb_uniq_visitors || 0));
+                matomo.pageviews += Number(details.nb_actions || 0);
+              } else if (record.event_category === 'pageview') {
+                const url = record.event_name || record.endpoint || '/';
+                matomo.pages[url] = (matomo.pages[url] || 0) + count;
+                matomo.pageviews += count;
+              } else if (record.event_category === 'custom_event') {
+                const cat = record.event_name || 'event';
+                matomo.eventsMap[cat] = (matomo.eventsMap[cat] || 0) + count;
+                matomo.events += count;
+              }
             }
           }
           stac.totalMutations = stac.creates + stac.updates + stac.deletes;
@@ -987,6 +1199,7 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             titiler,
             tipg,
             fileBrowser,
+            matomo,
             source: 'live'
           };
         }
@@ -1001,6 +1214,7 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           titiler: { renders: 0, layers: {} },
           tipg: { queries: 0, collections: {} },
           fileBrowser: { totalPresigned: 0, files: {} },
+          matomo: { visits: 0, pageviews: 0, uniqueVisitors: 0, events: 0, pages: {}, eventsMap: {} },
           source: 'none'
         };
       }
@@ -1012,7 +1226,13 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
     // Build chronological timelines and aggregate file browser downloads
     const allCollectionsMap = {};
     const allFilesMap = {};
+    const allMatomoPagesMap = {};
+    const allMatomoEventsMap = {};
     let total30DayPresigned = 0;
+    let total30dVisits = 0;
+    let total30dPageviews = 0;
+    let total30dEvents = 0;
+    let max30dUniqVisitors = 0;
 
     for (const d of dayResults) {
       trends.stacMutations.points.push({
@@ -1039,6 +1259,24 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           }
         }
       }
+
+      if (d.matomo) {
+        total30dVisits += d.matomo.visits || 0;
+        total30dPageviews += d.matomo.pageviews || 0;
+        total30dEvents += d.matomo.events || 0;
+        max30dUniqVisitors = Math.max(max30dUniqVisitors, d.matomo.uniqueVisitors || 0);
+
+        if (d.matomo.pages) {
+          for (const [url, hits] of Object.entries(d.matomo.pages)) {
+            allMatomoPagesMap[url] = (allMatomoPagesMap[url] || 0) + hits;
+          }
+        }
+        if (d.matomo.eventsMap) {
+          for (const [cat, cnt] of Object.entries(d.matomo.eventsMap)) {
+            allMatomoEventsMap[cat] = (allMatomoEventsMap[cat] || 0) + cnt;
+          }
+        }
+      }
     }
 
     trends.topCollections = Object.entries(allCollectionsMap)
@@ -1057,6 +1295,30 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
       topFiles: Object.entries(allFilesMap)
         .sort((a, b) => b[1] - a[1])
         .map(([key, count]) => ({ key, count }))
+    };
+
+    trends.matomo = {
+      totalVisits: total30dVisits,
+      totalPageviews: total30dPageviews,
+      totalEvents: total30dEvents,
+      totalUniqueVisitors: max30dUniqVisitors,
+      points: dayResults.map(d => ({
+        time: d.label,
+        date: d.date,
+        timestamp: d.timestamp,
+        visits: d.matomo?.visits || 0,
+        pageviews: d.matomo?.pageviews || 0,
+        uniqueVisitors: d.matomo?.uniqueVisitors || 0,
+        events: d.matomo?.events || 0
+      })),
+      topPages: Object.entries(allMatomoPagesMap)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([url, hits]) => ({ url, hits })),
+      topEvents: Object.entries(allMatomoEventsMap)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([category, count]) => ({ category, count }))
     };
   }
 

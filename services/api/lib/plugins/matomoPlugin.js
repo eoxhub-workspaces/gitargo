@@ -19,6 +19,40 @@ function extractMatomoErrorMessage(data, fallbackMsg) {
 }
 
 /**
+ * Executes a secure HTTP POST API call to Matomo.
+ */
+async function callMatomoApi(targetUrl, method, idSite, dateParam, tokenAuth, extraParams = {}) {
+  const queryParams = {
+    module: 'API',
+    method,
+    idSite,
+    period: 'day',
+    date: dateParam,
+    format: 'json',
+    ...extraParams
+  };
+
+  const postBody = new URLSearchParams({
+    ...queryParams,
+    token_auth: tokenAuth
+  });
+
+  const response = await axios.post(targetUrl, postBody.toString(), {
+    params: queryParams,
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded'
+    },
+    timeout: 5000
+  });
+
+  if (response.data?.result === 'error') {
+    console.warn(`[MATOMO PLUGIN] Matomo API error for ${method}: ${response.data?.message}`);
+    return null;
+  }
+  return response.data;
+}
+
+/**
  * Plugin to extract analytics and custom event metrics from Matomo.
  */
 const matomoPlugin = {
@@ -26,7 +60,7 @@ const matomoPlugin = {
   appTypes: ['matomo-spa'],
 
   /**
-   * Extracts Matomo events and access statistics.
+   * Extracts Matomo visits, pageviews, and custom events.
    */
   async extractMetrics(namespace, options = {}) {
     const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
@@ -43,35 +77,79 @@ const matomoPlugin = {
       const targetUrl = matomoUrl.includes('.php') ? matomoUrl : `${matomoUrl.replace(/\/$/, '')}/index.php`;
       const dateParam = options.time ? new Date(targetMs).toISOString().slice(0, 10) : 'today';
 
-      // 1. Try Events.getCategory (custom client events)
+      // 1. VisitsSummary.get (visits, unique visitors, pageviews, bounce rate)
       try {
-        const queryParams = {
-          module: 'API',
-          method: 'Events.getCategory',
-          idSite: idSite,
-          period: 'day',
-          date: dateParam,
-          format: 'json'
-        };
+        const summaryData = await callMatomoApi(targetUrl, 'VisitsSummary.get', idSite, dateParam, tokenAuth);
+        if (summaryData && typeof summaryData === 'object' && !Array.isArray(summaryData)) {
+          const visits = parseInt(summaryData.nb_visits || '0', 10);
+          const uniqVisitors = parseInt(summaryData.nb_uniq_visitors || summaryData.nb_users || '0', 10);
+          const actions = parseInt(summaryData.nb_actions || summaryData.nb_pageviews || '0', 10);
 
-        const postBody = new URLSearchParams({
-          ...queryParams,
-          token_auth: tokenAuth
-        });
-
-        const response = await axios.post(targetUrl, postBody.toString(), {
-          params: queryParams, // Send module=API and format=json in query string as well
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded'
-          },
-          timeout: 5000
-        });
-
-        if (response.data?.result === 'error') {
-          console.warn(`[MATOMO PLUGIN] Matomo API error for Events.getCategory: ${response.data?.message}`);
+          if (visits > 0 || actions > 0 || uniqVisitors > 0) {
+            records.push({
+              timestamp: targetMs,
+              timestamp_iso: timestampIso,
+              namespace: targetNamespace,
+              app_type: 'matomo-spa',
+              endpoint: '/summary',
+              method: 'GET',
+              status_code: 200,
+              request_count: visits,
+              event_category: 'visit_summary',
+              event_action: 'summary',
+              event_name: 'visits',
+              details_json: JSON.stringify({
+                nb_visits: visits,
+                nb_uniq_visitors: uniqVisitors,
+                nb_actions: actions,
+                bounce_rate: String(summaryData.bounce_rate || '0%'),
+                avg_time_on_site: parseInt(summaryData.avg_time_on_site || '0', 10)
+              })
+            });
+          }
         }
+      } catch (err) {
+        const errMsg = extractMatomoErrorMessage(err.response?.data, err.message);
+        console.warn(`[MATOMO PLUGIN] VisitsSummary.get failed: ${errMsg}`);
+      }
 
-        const categories = Array.isArray(response.data) ? response.data : [];
+      // 2. Actions.getPageUrls (top 10 pages/paths)
+      try {
+        const pagesData = await callMatomoApi(targetUrl, 'Actions.getPageUrls', idSite, dateParam, tokenAuth, { filter_limit: '10' });
+        const pages = Array.isArray(pagesData) ? pagesData : [];
+        for (const page of pages) {
+          const hits = parseInt(page.nb_hits || page.nb_visits || '0', 10);
+          if (hits > 0) {
+            const urlLabel = page.label || page.url || '/';
+            records.push({
+              timestamp: targetMs,
+              timestamp_iso: timestampIso,
+              namespace: targetNamespace,
+              app_type: 'matomo-spa',
+              endpoint: urlLabel.startsWith('/') ? urlLabel : `/${urlLabel}`,
+              method: 'GET',
+              status_code: 200,
+              request_count: hits,
+              event_category: 'pageview',
+              event_action: 'visit',
+              event_name: urlLabel,
+              details_json: JSON.stringify({
+                nb_visits: parseInt(page.nb_visits || '0', 10),
+                nb_hits: hits,
+                avg_time_on_page: parseInt(page.avg_time_on_page || '0', 10)
+              })
+            });
+          }
+        }
+      } catch (err) {
+        const pageMsg = extractMatomoErrorMessage(err.response?.data, err.message);
+        console.warn(`[MATOMO PLUGIN] Actions.getPageUrls failed: ${pageMsg}`);
+      }
+
+      // 3. Events.getCategory (top 10 custom event categories)
+      try {
+        const eventsData = await callMatomoApi(targetUrl, 'Events.getCategory', idSite, dateParam, tokenAuth, { filter_limit: '10' });
+        const categories = Array.isArray(eventsData) ? eventsData : [];
         for (const cat of categories) {
           const eventCount = parseInt(cat.nb_events || '0', 10);
           if (eventCount > 0) {
@@ -80,83 +158,23 @@ const matomoPlugin = {
               timestamp_iso: timestampIso,
               namespace: targetNamespace,
               app_type: 'matomo-spa',
-              endpoint: '/events',
+              endpoint: `/events/${cat.label || 'event'}`,
               method: 'EVENT',
               status_code: 200,
               request_count: eventCount,
-              event_category: cat.label || 'general',
+              event_category: 'custom_event',
               event_action: 'trigger',
               event_name: cat.label || 'event',
               details_json: JSON.stringify({
-                nb_visits: cat.nb_visits || 0,
+                nb_visits: parseInt(cat.nb_visits || '0', 10),
                 nb_events: eventCount
               })
             });
           }
         }
       } catch (err) {
-        const errMsg = extractMatomoErrorMessage(err.response?.data, err.message);
-        console.warn(`[MATOMO PLUGIN] Events.getCategory failed: ${errMsg}`);
-      }
-
-      // 2. If no custom events were extracted, fallback to Actions.getPageUrls (pageviews tracking)
-      if (records.length === 0) {
-        try {
-          const queryParams = {
-            module: 'API',
-            method: 'Actions.getPageUrls',
-            idSite: idSite,
-            period: 'day',
-            date: dateParam,
-            format: 'json'
-          };
-
-          const postBody = new URLSearchParams({
-            ...queryParams,
-            token_auth: tokenAuth
-          });
-
-          const response = await axios.post(targetUrl, postBody.toString(), {
-            params: queryParams,
-            headers: {
-              'Content-Type': 'application/x-www-form-urlencoded'
-            },
-            timeout: 5000
-          });
-
-          if (response.data?.result === 'error') {
-            console.warn(`[MATOMO PLUGIN] Matomo API error for Actions.getPageUrls: ${response.data?.message}`);
-          }
-
-          const pages = Array.isArray(response.data) ? response.data : [];
-          for (const page of pages) {
-            const hits = parseInt(page.nb_hits || page.nb_visits || '0', 10);
-            if (hits > 0) {
-              const urlLabel = page.label || page.url || '/';
-              records.push({
-                timestamp: targetMs,
-                timestamp_iso: timestampIso,
-                namespace: targetNamespace,
-                app_type: 'matomo-spa',
-                endpoint: urlLabel.startsWith('/') ? urlLabel : `/${urlLabel}`,
-                method: 'GET',
-                status_code: 200,
-                request_count: hits,
-                event_category: 'pageview',
-                event_action: 'visit',
-                event_name: urlLabel,
-                details_json: JSON.stringify({
-                  nb_visits: page.nb_visits || 0,
-                  nb_hits: hits,
-                  avg_time_on_page: page.avg_time_on_page || 0
-                })
-              });
-            }
-          }
-        } catch (pageErr) {
-          const pageMsg = extractMatomoErrorMessage(pageErr.response?.data, pageErr.message);
-          console.warn(`[MATOMO PLUGIN] Actions.getPageUrls failed: ${pageMsg}`);
-        }
+        const eventMsg = extractMatomoErrorMessage(err.response?.data, err.message);
+        console.warn(`[MATOMO PLUGIN] Events.getCategory failed: ${eventMsg}`);
       }
     }
 

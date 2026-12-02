@@ -190,7 +190,29 @@ function generateQuarterlyReport(data = {}) {
   md += `| **High** | ${highVulns} | Remediation within 14 days |\n`;
   md += `| **Medium / Low** | ${summary.vulnerabilities?.medium || 0} Med, ${summary.vulnerabilities?.low || 0} Low | Next scheduled maintenance release |\n\n`;
 
-  md += `## 5. Resource Consumption & Capacity Planning\n\n`;
+  // 6. JupyterLab Workspace Sessions
+  const jupyterSessions = items.filter(i => i.pod && (i.pod.startsWith('jupyter-') || i.jupyter_user));
+  md += `## 6. JupyterLab Workspace Sessions (JupyterHub)\n\n`;
+  if (jupyterSessions.length > 0) {
+    const uniqueUsers = Array.from(new Set(jupyterSessions.map(j => j.jupyter_user || j.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1'))));
+    md += `Interactive user environments active in namespace \`${namespace}\`:\n\n`;
+    md += `- **Active User Sessions:** ${jupyterSessions.length} sessions\n`;
+    md += `- **Active JupyterHub Users:** ${uniqueUsers.join(', ')}\n\n`;
+    md += `| User | Worker Pod | Allocated CPU (Req / Limit) | Allocated RAM (Req / Limit) | Environment Image | Status |\n`;
+    md += `| :--- | :--- | :--- | :--- | :--- | :--- |\n`;
+    for (const s of jupyterSessions) {
+      const u = s.jupyter_user || s.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+      const cpu = `${s.cpu_request || '-'} / ${s.cpu_limit || '-'}`;
+      const mem = `${s.memory_request || '-'} / ${s.memory_limit || '-'}${s.gpu_limit && s.gpu_limit !== '0' ? ` (${s.gpu_limit} GPU)` : ''}`;
+      const img = s.image_version ? s.image_version.split('/').pop() : 'default';
+      md += `| \`${u}\` | \`${s.pod}\` | ${cpu} | ${mem} | \`${img}\` | ${s.status || 'Running'} |\n`;
+    }
+    md += `\n`;
+  } else {
+    md += `*No interactive user notebook worker pods (\`jupyter-*-worker\`) detected in this workspace namespace.*\n\n`;
+  }
+
+  md += `## 7. Resource Consumption & Capacity Planning\n\n`;
   md += `- **Live CPU Allocation:** ${cpuUsage.toFixed(2)} Cores\n`;
   md += `- **Live RAM Working Set:** ${formatBytesText(memoryUsage)}\n`;
   if (dailyHistory.length > 0) {
@@ -207,7 +229,7 @@ function generateQuarterlyReport(data = {}) {
   }
   md += `\n`;
 
-  md += `## 6. Strategic Recommendations & Action Items\n\n`;
+  md += `## 8. Strategic Recommendations & Action Items\n\n`;
   const recommendations = [];
   if (failingPods.length > 0) {
     recommendations.push(`Resolve active failing or crashlooping pods: ${failingPods.map(p => `\`${p.pod}\``).join(', ')}.`);

@@ -28,7 +28,7 @@ const eoapiPlugin = {
     try {
       // 1.1 Collection access & CRUD operations (GET/POST/PUT/PATCH/DELETE /collections/{collection})
       const stacCollectionQuery = `sum by (collection, method) (count_over_time({namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} | regexp "(?P<method>GET|POST|PUT|PATCH|DELETE) /collections/(?P<collection>[a-zA-Z0-9_-]+)" [1d]))`;
-      const stacCollData = await queryLokiRange(stacCollectionQuery, startMs, endMs, '1d', 4000);
+      const stacCollData = await queryLokiRange(stacCollectionQuery, startMs, endMs, '1d');
       if (stacCollData?.result && Array.isArray(stacCollData.result)) {
         for (const stream of stacCollData.result) {
           const collection = stream.metric?.collection;
@@ -66,7 +66,7 @@ const eoapiPlugin = {
 
       // 1.2 STAC Searches (/search)
       const stacSearchQuery = `sum by (method) (count_over_time({namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} |~ "(?i)/search" [1d]))`;
-      const stacSearchData = await queryLokiRange(stacSearchQuery, startMs, endMs, '1d', 4000);
+      const stacSearchData = await queryLokiRange(stacSearchQuery, startMs, endMs, '1d');
       if (stacSearchData?.result && Array.isArray(stacSearchData.result)) {
         for (const stream of stacSearchData.result) {
           const method = stream.metric?.method || 'POST';

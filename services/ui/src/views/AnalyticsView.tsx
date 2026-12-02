@@ -72,6 +72,9 @@ export const AnalyticsView: React.FC = () => {
   // STAC 30-Day Evolution Modal State
   const [stacMutationsModalOpen, setStacMutationsModalOpen] = useState(false);
 
+  // Matomo Chart Mode State
+  const [matomoChartMode, setMatomoChartMode] = useState<"visits" | "pageviews" | "events">("visits");
+
   // Collapsible state for eoAPI suite
   const [eoapiCollapsed, setEoapiCollapsed] = useState(false);
 
@@ -305,12 +308,69 @@ export const AnalyticsView: React.FC = () => {
 
   // --- Matomo SPA Analytics ---
   const matomoItems = items.filter((i) => i.app_type === "matomo-spa");
-  const isMatomoActive = matomoItems.some((i) => (i.request_count || 0) > 0);
-  const totalMatomoEvents = matomoItems.reduce((acc, i) => acc + (i.request_count || 0), 0);
-  const matomoCategories = matomoItems.map((i) => ({
-    name: i.event_category || i.event_name || "General",
-    count: i.request_count || 0
-  }));
+  const matomoPoints = data?.trends?.matomo?.points || [];
+  const matomoTopPages = data?.trends?.matomo?.topPages || [];
+  const matomoTopEvents = data?.trends?.matomo?.topEvents || [];
+
+  const total30dVisits = data?.trends?.matomo?.totalVisits || 0;
+  const total30dPageviews = data?.trends?.matomo?.totalPageviews || 0;
+  const total30dUniqueVisitors = data?.trends?.matomo?.totalUniqueVisitors || 0;
+  const total30dEvents = data?.trends?.matomo?.totalEvents || 0;
+
+  // Live today extractions
+  const summaryItem = matomoItems.find((i) => i.event_category === "visit_summary");
+  let liveSummary: any = {};
+  if (summaryItem?.details_json) {
+    try {
+      liveSummary = JSON.parse(summaryItem.details_json);
+    } catch (e) {}
+  }
+
+  const liveVisits = Number(liveSummary.nb_visits || summaryItem?.request_count || 0);
+  const liveUniqVisitors = Number(liveSummary.nb_uniq_visitors || 0);
+  const livePageviews = Number(liveSummary.nb_actions || 0);
+  const liveEvents = matomoItems
+    .filter((i) => i.event_category === "custom_event")
+    .reduce((acc, i) => acc + (i.request_count || 0), 0);
+
+  const displayVisits = Math.max(total30dVisits, liveVisits);
+  const displayPageviews = Math.max(total30dPageviews, livePageviews);
+  const displayUniqueVisitors = Math.max(total30dUniqueVisitors, liveUniqVisitors);
+  const displayEvents = Math.max(total30dEvents, liveEvents);
+
+  const isMatomoActive =
+    matomoItems.some((i) => (i.request_count || 0) > 0) ||
+    displayVisits > 0 ||
+    displayPageviews > 0 ||
+    displayEvents > 0;
+
+  // Merge live pageviews and 30d top pages
+  const allPagesMap: Record<string, number> = {};
+  for (const p of matomoTopPages) {
+    allPagesMap[p.url] = p.hits;
+  }
+  for (const i of matomoItems.filter((i) => i.event_category === "pageview")) {
+    const url = i.event_name || i.endpoint || "/";
+    allPagesMap[url] = Math.max(allPagesMap[url] || 0, i.request_count || 0);
+  }
+  const topVisitedPages = Object.entries(allPagesMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([url, hits]) => ({ url, hits }));
+
+  // Merge live events and 30d top events
+  const allEventsMap: Record<string, number> = {};
+  for (const e of matomoTopEvents) {
+    allEventsMap[e.category] = e.count;
+  }
+  for (const i of matomoItems.filter((i) => i.event_category === "custom_event")) {
+    const cat = i.event_name || "event";
+    allEventsMap[cat] = Math.max(allEventsMap[cat] || 0, i.request_count || 0);
+  }
+  const topCustomEvents = Object.entries(allEventsMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([category, count]) => ({ category, count }));
 
   // Aggregated traffic by app type for Pie Chart
   const appShareData = Object.entries(summary.byAppType)
@@ -956,42 +1016,160 @@ export const AnalyticsView: React.FC = () => {
             </div>
           ) : (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
               <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Total Triggered Events</span>
-                <p className="text-2xl font-bold text-purple-700 mt-1">{totalMatomoEvents.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Client interaction events</p>
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Visits (Sessions)</span>
+                <p className="text-2xl font-bold text-purple-700 mt-1">{displayVisits.toLocaleString()}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Recorded user visits</p>
               </div>
               <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Tracked Categories</span>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{matomoCategories.length}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Active event groups</p>
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Total Pageviews</span>
+                <p className="text-2xl font-bold text-blue-700 mt-1">{displayPageviews.toLocaleString()}</p>
+                <p className="text-xs text-gray-400 mt-0.5">SPA page URL hits</p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Unique Visitors</span>
+                <p className="text-2xl font-bold text-emerald-700 mt-1">{displayUniqueVisitors.toLocaleString()}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Distinct client devices</p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Triggered Events</span>
+                <p className="text-2xl font-bold text-gray-900 mt-1">{displayEvents.toLocaleString()}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Custom action triggers</p>
               </div>
             </div>
 
-            {matomoCategories.length > 0 && (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-                <h4 className="text-xs font-semibold text-gray-700 uppercase mb-3">Event Categories</h4>
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-gray-200 text-xs">
-                    <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
-                      <tr>
-                        <th className="px-3 py-2 text-left">Category / Label</th>
-                        <th className="px-3 py-2 text-left">Trigger Count</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-200 bg-white">
-                      {matomoCategories.map((c, idx) => (
-                        <tr key={idx} className="hover:bg-gray-50">
-                          <td className="px-3 py-2 font-medium text-gray-800">{c.name}</td>
-                          <td className="px-3 py-2 text-purple-700 font-bold">{c.count.toLocaleString()} triggers</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+            {/* 30-Day Matomo Historical Trend Chart */}
+            {matomoPoints.length > 0 && (
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700 uppercase">
+                      Web Analytics 30-Day Activity Evolution (Cold Parquet Storage)
+                    </h4>
+                    <p className="text-[11px] text-gray-400">
+                      Daily user visits, pageviews, and custom triggers recorded in long-term cold archives.
+                    </p>
+                  </div>
+                  <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setMatomoChartMode("visits")}
+                      className={`px-2.5 py-1 text-xs font-medium rounded ${
+                        matomoChartMode === "visits"
+                          ? "bg-purple-600 text-white shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Visits &amp; Visitors
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatomoChartMode("pageviews")}
+                      className={`px-2.5 py-1 text-xs font-medium rounded ${
+                        matomoChartMode === "pageviews"
+                          ? "bg-purple-600 text-white shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Pageviews
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMatomoChartMode("events")}
+                      className={`px-2.5 py-1 text-xs font-medium rounded ${
+                        matomoChartMode === "events"
+                          ? "bg-purple-600 text-white shadow-sm"
+                          : "text-gray-600 hover:text-gray-900"
+                      }`}
+                    >
+                      Custom Events
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-44 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart data={matomoPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fontSize: 11 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
+                      <Tooltip />
+                      {matomoChartMode === "visits" && (
+                        <>
+                          <Bar dataKey="visits" name="Visits" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                          <Bar dataKey="uniqueVisitors" name="Unique Visitors" fill="#10b981" radius={[4, 4, 0, 0]} />
+                        </>
+                      )}
+                      {matomoChartMode === "pageviews" && (
+                        <Bar dataKey="pageviews" name="Pageviews" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                      )}
+                      {matomoChartMode === "events" && (
+                        <Bar dataKey="events" name="Custom Events" fill="#f59e0b" radius={[4, 4, 0, 0]} />
+                      )}
+                    </BarChart>
+                  </ResponsiveContainer>
                 </div>
               </div>
             )}
+
+            {/* Dual Ranking Tables: Top 10 Visited Pages & Top Custom Events */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {/* Top 10 Visited Pages */}
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                <h4 className="text-xs font-semibold text-gray-700 uppercase">Top Visited Pages / Paths</h4>
+                {topVisitedPages.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200 text-xs">
+                      <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
+                        <tr>
+                          <th className="px-3 py-2 text-left">URL Path</th>
+                          <th className="px-3 py-2 text-right">Pageviews</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200 bg-white">
+                        {topVisitedPages.map((p, idx) => (
+                          <tr key={idx} className="hover:bg-gray-50">
+                            <td className="px-3 py-2 font-mono text-gray-800 font-medium truncate max-w-xs">{p.url}</td>
+                            <td className="px-3 py-2 text-right text-blue-600 font-bold">{p.hits.toLocaleString()} hits</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-400">No pageview URLs recorded yet.</p>
+                )}
+              </div>
+
+              {/* Top Custom Events */}
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                <h4 className="text-xs font-semibold text-gray-700 uppercase">Top Custom Client Events</h4>
+                {topCustomEvents.length > 0 ? (
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full divide-y divide-gray-200 text-xs">
+                      <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
+                        <tr>
+                          <th className="px-3 py-2 text-left">Category / Label</th>
+                          <th className="px-3 py-2 text-right">Triggers</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-200 bg-white">
+                        {topCustomEvents.map((e, idx) => (
+                          <tr key={idx} className="hover:bg-gray-50">
+                            <td className="px-3 py-2 text-gray-800 font-medium truncate max-w-xs">{e.category}</td>
+                            <td className="px-3 py-2 text-right text-purple-700 font-bold">{e.count.toLocaleString()} triggers</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <p className="text-xs text-gray-400">No custom events recorded yet.</p>
+                )}
+              </div>
+            </div>
           </div>
         )}
       </div>

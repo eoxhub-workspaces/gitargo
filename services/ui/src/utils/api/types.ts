@@ -117,6 +117,12 @@ export interface OperationMetricItem {
   is_ready?: boolean;
   avg_response_time_ms?: number;
   egress_bytes?: number;
+  jupyter_user?: string | null;
+  cpu_request?: string | null;
+  cpu_limit?: string | null;
+  memory_request?: string | null;
+  memory_limit?: string | null;
+  gpu_limit?: string | null;
 }
 
 export interface CertificateHealthItem {
@@ -193,6 +199,18 @@ export interface OperationsTelemetryResponse {
       workloads: string[];
     };
     dailyHistory: OperationsDailyHistoryItem[];
+    jupyterSessions?: {
+      points: Array<{
+        time: string;
+        date: string;
+        timestamp: number;
+        sessions: number;
+        cpuLimit: number;
+        memLimitGb: number;
+        gpus: number;
+        usersCount: number;
+      }>;
+    };
   };
   coldStorage?: {
     enabled: boolean;
@@ -300,6 +318,23 @@ export interface AnalyticsTelemetryResponse {
         uniqueFiles: number;
       }>;
       topFiles: Array<{ key: string; count: number }>;
+    };
+    matomo?: {
+      totalVisits: number;
+      totalPageviews: number;
+      totalEvents: number;
+      totalUniqueVisitors: number;
+      points: Array<{
+        time: string;
+        date: string;
+        timestamp: number;
+        visits: number;
+        pageviews: number;
+        uniqueVisitors: number;
+        events: number;
+      }>;
+      topPages: Array<{ url: string; hits: number }>;
+      topEvents: Array<{ category: string; count: number }>;
     };
   };
   coldStorage?: {

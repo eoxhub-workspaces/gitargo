@@ -27,7 +27,8 @@ import {
   ArrowDownTrayIcon,
   ClipboardDocumentIcon,
   ClipboardDocumentCheckIcon,
-  GlobeAltIcon
+  GlobeAltIcon,
+  CommandLineIcon
 } from "@heroicons/react/24/outline";
 import {
   BarChart,
@@ -93,6 +94,7 @@ export const OperationsView: React.FC = () => {
   const [rangeLoading, setRangeLoading] = useState(false);
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingHistoric, setClearingHistoric] = useState(false);
+  const [jupyterMetricMode, setJupyterMetricMode] = useState<"sessions" | "cpu" | "mem">("sessions");
 
   const fetchData = useCallback(async (range = errorRange) => {
     try {
@@ -236,6 +238,67 @@ export const OperationsView: React.FC = () => {
   // Determine overall workspace health state
   const isCritical = failingPods.length > 0 || certificates.some((c) => c.isExpired);
   const isWarning = !isCritical && (hasSpikes || expiringCerts.length > 0 || hasCriticalVulns);
+
+  // Helper to parse resource memory strings like 10.8G, 512Mi, etc.
+  const parseResourceMemory = (memStr?: string | null): number => {
+    if (!memStr) return 0;
+    const str = memStr.trim();
+    const num = parseFloat(str);
+    if (isNaN(num)) return 0;
+    if (str.endsWith("Gi") || str.endsWith("G")) return num * 1024 * 1024 * 1024;
+    if (str.endsWith("Mi") || str.endsWith("M")) return num * 1024 * 1024;
+    if (str.endsWith("Ki") || str.endsWith("K")) return num * 1024;
+    return num;
+  };
+
+  // JupyterLab User Sessions (jupyter-<username>-worker)
+  const jupyterSessions = items.filter(
+    (item) =>
+      item.pod &&
+      (item.pod.startsWith("jupyter-") || Boolean(item.jupyter_user)) &&
+      item.status !== "Terminated"
+  );
+
+  const uniqueJupyterUsers = new Set(
+    jupyterSessions.map((j) => j.jupyter_user || j.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, "$1"))
+  ).size;
+
+  const totalGpus = jupyterSessions.reduce((acc, j) => {
+    const gpuNum = parseInt(j.gpu_limit || "0", 10);
+    return acc + (isNaN(gpuNum) ? 0 : gpuNum);
+  }, 0);
+
+  let totalJupyterReqCpu = 0;
+  let totalJupyterLimCpu = 0;
+  let totalJupyterReqMemBytes = 0;
+  let totalJupyterLimMemBytes = 0;
+
+  for (const s of jupyterSessions) {
+    if (s.cpu_request) {
+      const v = parseFloat(s.cpu_request);
+      if (!isNaN(v)) totalJupyterReqCpu += s.cpu_request.endsWith("m") ? v / 1000 : v;
+    }
+    if (s.cpu_limit) {
+      const v = parseFloat(s.cpu_limit);
+      if (!isNaN(v)) totalJupyterLimCpu += s.cpu_limit.endsWith("m") ? v / 1000 : v;
+    }
+    if (s.memory_request) {
+      totalJupyterReqMemBytes += parseResourceMemory(s.memory_request);
+    }
+    if (s.memory_limit) {
+      totalJupyterLimMemBytes += parseResourceMemory(s.memory_limit);
+    }
+  }
+
+  const allocatedMemText = totalJupyterLimMemBytes > 0
+    ? `${formatBytes(totalJupyterLimMemBytes)} Limit (${totalJupyterReqMemBytes > 0 ? formatBytes(totalJupyterReqMemBytes) : "0 B"} Req)`
+    : (jupyterSessions.length > 0 ? "Dynamic" : "0 B");
+
+  const allocatedCpuText = totalJupyterLimCpu > 0
+    ? `${totalJupyterLimCpu.toFixed(1)} Cores Limit (${totalJupyterReqCpu.toFixed(1)} Req)`
+    : (jupyterSessions.length > 0 ? "Dynamic" : "0 Cores");
+
+  const jupyterPoints = data?.trends?.jupyterSessions?.points || [];
 
   // Formatting Loki data with per-pod curves, excluding "unknown"
   const rawHourlyData = data?.trends?.hourlyLogErrors;
@@ -938,6 +1001,263 @@ export const OperationsView: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* ============================================================ */}
+      {/* --- VISUAL GROUP: JUPYTERLAB USER SESSIONS --- */}
+      {/* ============================================================ */}
+      <div className="border border-indigo-200 bg-indigo-50/20 rounded-xl p-5 space-y-4">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-indigo-100 pb-3">
+          <div className="flex items-center space-x-2.5">
+            <div className="p-2 bg-indigo-600 rounded-lg text-white">
+              <CommandLineIcon className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-gray-900">JupyterLab User Sessions (JupyterHub)</h2>
+              <p className="text-xs text-gray-500">
+                Interactive computing environments spawned by users inside workspace namespace
+              </p>
+            </div>
+          </div>
+          <span
+            className={`text-xs px-2.5 py-1 rounded font-semibold ${
+              jupyterSessions.length > 0
+                ? "bg-emerald-100 text-emerald-800"
+                : "bg-gray-100 text-gray-600"
+            }`}
+          >
+            {jupyterSessions.length > 0
+              ? `${jupyterSessions.length} Active ${jupyterSessions.length === 1 ? "Session" : "Sessions"}`
+              : "Idle / No Sessions"}
+          </span>
+        </div>
+
+        {jupyterSessions.length === 0 ? (
+          <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
+            <div className="flex items-center space-x-3">
+              <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
+                <CommandLineIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <h4 className="text-xs font-semibold text-gray-700">No Active JupyterLab Sessions</h4>
+                <p className="text-[11px] text-gray-400 mt-0.5">
+                  No interactive worker pods (jupyter-*-worker) currently running in this namespace.
+                </p>
+              </div>
+            </div>
+            <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
+              Idle
+            </span>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            {/* KPI Cards */}
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Active Sessions</span>
+                <p className="text-2xl font-bold text-indigo-700 mt-1">{jupyterSessions.length}</p>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  {uniqueJupyterUsers} unique {uniqueJupyterUsers === 1 ? "user" : "users"}
+                </p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Allocated Memory</span>
+                <p className="text-sm font-bold text-gray-900 mt-1 truncate" title={allocatedMemText}>
+                  {allocatedMemText}
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">Requests / Limits</p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Allocated CPU</span>
+                <p className="text-sm font-bold text-gray-900 mt-1 truncate" title={allocatedCpuText}>
+                  {allocatedCpuText}
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">Requests / Limits</p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">GPU Acceleration</span>
+                <p className="text-lg font-bold text-purple-700 mt-1">
+                  {totalGpus > 0 ? `${totalGpus} GPU${totalGpus > 1 ? "s" : ""}` : "None"}
+                </p>
+                <p className="text-xs text-gray-400 mt-0.5">Dedicated accelerators</p>
+              </div>
+            </div>
+
+            {/* Sessions Table */}
+            <div className="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-gray-200 text-xs">
+                  <thead className="bg-gray-50 font-semibold text-gray-600 uppercase">
+                    <tr>
+                      <th className="px-4 py-3 text-left">User / Worker Pod</th>
+                      <th className="px-4 py-3 text-left">Status</th>
+                      <th className="px-4 py-3 text-left">Allocated Resources</th>
+                      <th className="px-4 py-3 text-left">Live Usage</th>
+                      <th className="px-4 py-3 text-left">Image Version</th>
+                      <th className="px-4 py-3 text-left">Session Uptime</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-200 bg-white">
+                    {jupyterSessions.map((session, idx) => {
+                      const username = session.jupyter_user || session.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, "$1");
+                      const memText = session.memory_request || session.memory_limit
+                        ? `${session.memory_request || "0"} / ${session.memory_limit || "unlimited"}`
+                        : "Default";
+                      const cpuText = session.cpu_request || session.cpu_limit
+                        ? `${session.cpu_request || "0"} / ${session.cpu_limit || "unlimited"}`
+                        : "Default";
+                      const gpuText = session.gpu_limit && session.gpu_limit !== "0" ? ` • ${session.gpu_limit} GPU` : "";
+
+                      return (
+                        <tr key={idx} className="hover:bg-gray-50 transition-colors">
+                          <td className="px-4 py-3">
+                            <span className="font-bold text-indigo-900 block">{username}</span>
+                            <span className="text-[11px] font-mono text-gray-400 truncate max-w-xs block" title={session.pod}>
+                              {session.pod}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                session.status === "Running"
+                                  ? "bg-emerald-100 text-emerald-800"
+                                  : "bg-amber-100 text-amber-800"
+                              }`}
+                            >
+                              {session.status}
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-gray-700">
+                            <div>CPU: {cpuText}</div>
+                            <div>RAM: {memText}{gpuText}</div>
+                          </td>
+                          <td className="px-4 py-3 font-mono text-gray-700">
+                            <div>{session.cpu_usage_cores.toFixed(2)} cores</div>
+                            <div>{formatBytes(session.memory_usage_bytes)}</div>
+                          </td>
+                          <td className="px-4 py-3 text-gray-600 font-mono text-[11px] max-w-xs truncate" title={session.image_version || "default"}>
+                            {session.image_version ? session.image_version.split("/").pop() : "default"}
+                          </td>
+                          <td className="px-4 py-3 text-gray-600 font-medium">
+                            {formatUptime(session.uptime_seconds)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 30-Day Jupyter Sessions & Resource Evolution Chart - ALWAYS VISIBLE */}
+        {jupyterPoints.length > 0 && (
+          <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
+              <div>
+                <h4 className="text-xs font-semibold text-gray-700 uppercase">
+                  JupyterLab 30-Day Historical Trend (Cold Parquet Storage)
+                </h4>
+                <p className="text-[11px] text-gray-400">
+                  Historical evolution of user notebook sessions and allocated Kubernetes compute resources.
+                </p>
+              </div>
+              <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setJupyterMetricMode("sessions")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                    jupyterMetricMode === "sessions"
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  Sessions
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJupyterMetricMode("cpu")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                    jupyterMetricMode === "cpu"
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  CPU Limit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setJupyterMetricMode("mem")}
+                  className={`px-2.5 py-1 text-xs font-medium rounded ${
+                    jupyterMetricMode === "mem"
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  RAM Limit (GB)
+                </button>
+              </div>
+            </div>
+
+            <div className="h-44 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={jupyterPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fontSize: 11 }} />
+                  <YAxis
+                    allowDecimals={jupyterMetricMode !== "sessions"}
+                    tick={{ fontSize: 11 }}
+                    width={35}
+                    unit={jupyterMetricMode === "mem" ? "G" : jupyterMetricMode === "cpu" ? "c" : ""}
+                  />
+                  <Tooltip
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload || !payload.length) return null;
+                      const pt = payload[0]?.payload;
+                      return (
+                        <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1">
+                          <p className="font-bold text-gray-900 border-b border-gray-100 pb-1">{label} ({pt.date})</p>
+                          <div className="flex justify-between space-x-3 text-indigo-700">
+                            <span>Active Sessions:</span>
+                            <span className="font-bold">{pt.sessions}</span>
+                          </div>
+                          <div className="flex justify-between space-x-3 text-blue-700">
+                            <span>CPU Limit:</span>
+                            <span className="font-bold">{pt.cpuLimit} cores</span>
+                          </div>
+                          <div className="flex justify-between space-x-3 text-purple-700">
+                            <span>RAM Limit:</span>
+                            <span className="font-bold">{pt.memLimitGb} GB</span>
+                          </div>
+                          {pt.gpus > 0 && (
+                            <div className="flex justify-between space-x-3 text-emerald-700">
+                              <span>GPUs:</span>
+                              <span className="font-bold">{pt.gpus} GPU</span>
+                            </div>
+                          )}
+                          <div className="flex justify-between space-x-3 text-gray-500 pt-1 border-t border-gray-100">
+                            <span>Active Users:</span>
+                            <span className="font-bold">{pt.usersCount}</span>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                  {jupyterMetricMode === "sessions" && (
+                    <Bar dataKey="sessions" name="Sessions" fill="#6366f1" radius={[4, 4, 0, 0]} />
+                  )}
+                  {jupyterMetricMode === "cpu" && (
+                    <Bar dataKey="cpuLimit" name="CPU Cores (Limit)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                  )}
+                  {jupyterMetricMode === "mem" && (
+                    <Bar dataKey="memLimitGb" name="RAM Limit (GB)" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                  )}
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* --- POPUP MODAL 1: WORKLOAD FLEET INVENTORY & HEALTH --- */}
       {activeModal === "pods" && (

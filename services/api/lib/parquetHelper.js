@@ -34,7 +34,13 @@ const operationsSchema = isParquetAvailable
       image_version: { type: 'UTF8', optional: true },
       is_ready: { type: 'BOOLEAN', optional: true },
       avg_response_time_ms: { type: 'DOUBLE', optional: true },
-      egress_bytes: { type: 'DOUBLE', optional: true }
+      egress_bytes: { type: 'DOUBLE', optional: true },
+      jupyter_user: { type: 'UTF8', optional: true },
+      cpu_request: { type: 'UTF8', optional: true },
+      cpu_limit: { type: 'UTF8', optional: true },
+      memory_request: { type: 'UTF8', optional: true },
+      memory_limit: { type: 'UTF8', optional: true },
+      gpu_limit: { type: 'UTF8', optional: true }
     })
   : null;
 

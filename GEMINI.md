@@ -50,7 +50,7 @@ This file contains instructions and context for Gemini CLI agents working on the
 
 ## Features
 ### Operations & Analytics Dashboards
-- **Operations Dashboard:** Actionable operational observability combining hot telemetry (Prometheus & Loki) with pod error rates, crash status, uptime tracking, and Trivy security vulnerabilities.
+- **Operations Dashboard:** Actionable operational observability combining hot telemetry (Prometheus & Loki) with pod error rates, crash status, uptime tracking, Trivy security vulnerabilities, and JupyterLab user sessions monitoring (active worker pods, allocated CPU/RAM/GPU limits, container images, and session runtimes).
 - **Analytics Dashboard:** Workspace/namespace application usage tracking with pluggable extractors for the eoAPI Geospatial Suite (STAC collection access, searches & CRUD mutations, TiTiler raster layer rendering, TiPg vector feature queries), S3 File Browser public downloads (workspace-ui presigned URLs), and SPA Matomo events. Automatically isolates and groups suite services with collapsible idle states while rendering inactive/undeployed services cleanly.
 - **Cold Parquet Storage:** Resilient internal CRON archiver generating Hive-partitioned (`year=YYYY/month=MM/day=DD`) Parquet files in S3, fully compatible with Grafana's Parquet datasource and supporting automatic 30-day backfilling.
 

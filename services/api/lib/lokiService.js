@@ -50,10 +50,12 @@ function getLokiHeaders() {
   return headers;
 }
 
+const DEFAULT_LOKI_TIMEOUT = parseInt(process.env.LOKI_TIMEOUT_MS || '30000', 10);
+
 /**
  * Queries Loki query_range endpoint.
  */
-async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = 5000) {
+async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = DEFAULT_LOKI_TIMEOUT) {
   const baseURL = await discoverLokiUrl();
   try {
     const params = {
@@ -80,7 +82,7 @@ async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = 50
 /**
  * Queries Loki query_range endpoint for raw log stream entries (resultType: streams).
  */
-async function queryLokiLogs(query, startMs, endMs, limit = 5000, timeoutMs = 5000) {
+async function queryLokiLogs(query, startMs, endMs, limit = 5000, timeoutMs = DEFAULT_LOKI_TIMEOUT) {
   const baseURL = await discoverLokiUrl();
   try {
     const sNs = `${BigInt(Math.floor(startMs)) * 1000000n}`;
@@ -126,7 +128,7 @@ async function getLokiErrorTrends(namespace, timeRange = '24h') {
   const totalHours = isDaily ? 30 * 24 : 24;
   const step = isDaily ? '24h' : '1h';
   const countWindow = isDaily ? '24h' : '1h';
-  const timeoutMs = isDaily ? 10000 : 5000;
+  const timeoutMs = isDaily ? Math.max(DEFAULT_LOKI_TIMEOUT, 30000) : 15000;
 
   const now = Date.now();
   const startMs = now - totalHours * 3600 * 1000;
@@ -223,7 +225,7 @@ async function getPodLogErrorsForDay(namespace, targetTimeMs) {
   const query = `sum by (pod) (count_over_time({namespace="${targetNs}"} |~ "(?i)error|exception|fail|fatal"[24h]))`;
 
   try {
-    const data = await queryLokiRange(query, startMs, targetTimeMs, '24h', 5000);
+    const data = await queryLokiRange(query, startMs, targetTimeMs, '24h', DEFAULT_LOKI_TIMEOUT);
     const result = {};
     if (data?.result && Array.isArray(data.result)) {
       for (const stream of data.result) {

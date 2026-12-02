@@ -283,3 +283,81 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
   }
   expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
 });
+
+test("renders active Matomo section with 30-day activity chart and dual ranking tables", async () => {
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: { totalRequests: 550, activeApps: 1, byAppType: { "matomo-spa": { total_requests: 550, endpoints: {} } } },
+    items: [
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "default",
+        app_type: "matomo-spa",
+        endpoint: "/workflows",
+        method: "GET",
+        status_code: 200,
+        request_count: 320,
+        event_category: "pageview",
+        event_action: "visit",
+        event_name: "/workflows",
+        details_json: JSON.stringify({ nb_visits: 120, nb_hits: 320 })
+      },
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "default",
+        app_type: "matomo-spa",
+        endpoint: "/events/WorkflowSubmission",
+        method: "EVENT",
+        status_code: 200,
+        request_count: 45,
+        event_category: "custom_event",
+        event_action: "trigger",
+        event_name: "WorkflowSubmission",
+        details_json: JSON.stringify({ nb_visits: 30, nb_events: 45 })
+      }
+    ],
+    trends: {
+      dailyHistory: [],
+      stacMutations: { points: [] },
+      topCollections: [],
+      matomo: {
+        totalVisits: 250,
+        totalPageviews: 890,
+        totalEvents: 140,
+        totalUniqueVisitors: 85,
+        points: [
+          { time: "01.12", date: "2026-12-01", timestamp: Date.now() - 86400000, visits: 120, pageviews: 450, uniqueVisitors: 40, events: 60 },
+          { time: "02.12", date: "2026-12-02", timestamp: Date.now(), visits: 130, pageviews: 440, uniqueVisitors: 45, events: 80 }
+        ],
+        topPages: [
+          { url: "/workflows", hits: 520 },
+          { url: "/executions", hits: 370 }
+        ],
+        topEvents: [
+          { category: "WorkflowSubmission", count: 90 },
+          { category: "PackageDeploy", count: 50 }
+        ]
+      }
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Active Tracking/i)).toBeInTheDocument();
+  expect(screen.getByText(/Visits \(Sessions\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/Total Pageviews/i)).toBeInTheDocument();
+  expect(screen.getByText(/Unique Visitors/i)).toBeInTheDocument();
+  expect(screen.getByText(/Top Visited Pages \/ Paths/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/\/workflows/i).length).toBeGreaterThan(0);
+  expect(screen.getByText(/Top Custom Client Events/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/WorkflowSubmission/i).length).toBeGreaterThan(0);
+});

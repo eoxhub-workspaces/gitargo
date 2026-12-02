@@ -217,3 +217,60 @@ test("toggles error log range between 24h and 30d", async () => {
     expect(getSpy).toHaveBeenCalledWith(undefined, "30d");
   });
 });
+
+test("renders JupyterLab user sessions section with active worker pods", async () => {
+  vi.spyOn(api, "getOperationsTelemetry").mockResolvedValue({
+    summary: {
+      totalPods: 1,
+      runningPods: 1,
+      totalRestarts: 0,
+      totalErrors: 0,
+      vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
+      cpuUsageCores: 0.45,
+      memoryUsageBytes: 2147483648
+    },
+    items: [
+      {
+        timestamp: Date.now(),
+        timestamp_iso: new Date().toISOString(),
+        namespace: "hub-test-ws1",
+        pod: "jupyter-daniel-worker",
+        container: "notebook",
+        status: "Running",
+        uptime_seconds: 7200,
+        restart_count: 0,
+        error_count: 0,
+        cpu_usage_cores: 0.45,
+        memory_usage_bytes: 2147483648,
+        vulnerabilities_critical: 0,
+        vulnerabilities_high: 0,
+        vulnerabilities_medium: 0,
+        vulnerabilities_low: 0,
+        image_version: "registry.eox.at/esa/vlab-notebook:v1.2",
+        is_ready: true,
+        jupyter_user: "daniel",
+        cpu_request: "1.5",
+        cpu_limit: "3",
+        memory_request: "10.8G",
+        memory_limit: "12G",
+        gpu_limit: "1"
+      }
+    ],
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <OperationsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Operations Dashboard/i });
+
+  expect(screen.getByText(/JupyterLab User Sessions \(JupyterHub\)/i)).toBeInTheDocument();
+  expect(screen.getByText(/1 Active Session/i)).toBeInTheDocument();
+  expect(screen.getByText("daniel")).toBeInTheDocument();
+  expect(screen.getByText(/jupyter-daniel-worker/i)).toBeInTheDocument();
+  expect(screen.getByText(/vlab-notebook:v1.2/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/1 GPU/i).length).toBeGreaterThan(0);
+});
