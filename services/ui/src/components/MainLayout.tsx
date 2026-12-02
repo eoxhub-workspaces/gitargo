@@ -21,32 +21,47 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const isOperations = location.pathname.startsWith("/operations");
   const isAnalytics = location.pathname.startsWith("/analytics");
 
+  const deploymentBase = (
+    window.BASE_PATH || window.location.pathname
+  ).toLowerCase();
+
   const isApplicationsDeployment =
-    window.BASE_PATH?.includes("gitargo-applications") ||
-    window.location.pathname.includes("gitargo-applications") ||
-    window.location.pathname.includes("-applications");
+    deploymentBase.includes("gitargo-applications") ||
+    deploymentBase.includes("-applications");
 
   const isPackagesDeployment =
-    window.BASE_PATH?.includes("gitargo-packages") ||
-    window.location.pathname.includes("gitargo-packages") ||
-    window.location.pathname.includes("-packages");
+    deploymentBase.includes("gitargo-packages") ||
+    deploymentBase.includes("-packages");
+
+  const isOperationsDeployment =
+    deploymentBase.includes("gitargo-operations") ||
+    deploymentBase.includes("-operations");
+
+  const isAnalyticsDeployment =
+    deploymentBase.includes("gitargo-analytics") ||
+    deploymentBase.includes("-analytics");
 
   const enableApplications =
     config?.enableApplications ?? isApplicationsDeployment;
   const enableOgcPackages = config?.enableOgcPackages ?? isPackagesDeployment;
   const enableWorkflows =
     config?.enableWorkflows ??
-    (!isApplicationsDeployment && !isPackagesDeployment);
-  const enableOperations = config?.enableOperations ?? config?.features?.operations ?? false;
-  const enableAnalytics = config?.enableAnalytics ?? config?.features?.analytics ?? false;
+    (!isApplicationsDeployment &&
+      !isPackagesDeployment &&
+      !isOperationsDeployment &&
+      !isAnalyticsDeployment);
 
-  // Hide top header when in standalone deployment or when navigating standalone views
+  // Hide top header when in standalone deployment or when navigating standalone/direct-access views
   const hideHeader =
     isApplications ||
     isPackages ||
+    isOperations ||
+    isAnalytics ||
     isApplicationsDeployment ||
     isPackagesDeployment ||
-    (!enableWorkflows && !enableOgcPackages && !enableApplications && !enableOperations && !enableAnalytics);
+    isOperationsDeployment ||
+    isAnalyticsDeployment ||
+    (!enableWorkflows && !enableOgcPackages && !enableApplications);
 
   useEffect(() => {
     getConfig()
@@ -105,32 +120,6 @@ const MainLayout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
                     >
                       <ChartBarIcon className="h-5 w-5 mr-2" />
                       Resources Dashboard
-                    </Link>
-                  )}
-                  {enableOperations && (
-                    <Link
-                      to="/operations"
-                      className={`${
-                        isOperations
-                          ? "border-[#004170] text-gray-900"
-                          : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700"
-                      } inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium transition-all`}
-                    >
-                      <ServerStackIcon className="h-5 w-5 mr-2" />
-                      Operations
-                    </Link>
-                  )}
-                  {enableAnalytics && (
-                    <Link
-                      to="/analytics"
-                      className={`${
-                        isAnalytics
-                          ? "border-[#004170] text-gray-900"
-                          : "border-transparent text-gray-500 hover:border-gray-300 hover:text-gray-700"
-                      } inline-flex items-center px-1 pt-1 border-b-2 text-sm font-medium transition-all`}
-                    >
-                      <ChartPieIcon className="h-5 w-5 mr-2" />
-                      Analytics
                     </Link>
                   )}
                 </div>

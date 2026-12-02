@@ -92,18 +92,41 @@ export default function App() {
     deploymentBase.includes("-packages") ||
     deploymentBase.includes("gitargo-packages");
 
+  const isOperationsDeployment =
+    deploymentBase.includes("-operations") ||
+    deploymentBase.includes("gitargo-operations");
+
+  const isAnalyticsDeployment =
+    deploymentBase.includes("-analytics") ||
+    deploymentBase.includes("gitargo-analytics");
+
   const enableApplications =
     config?.enableApplications ?? isApplicationsDeployment;
   const enableOgcPackages = config?.enableOgcPackages ?? isPackagesDeployment;
   const enableWorkflows =
     config?.enableWorkflows ??
-    (!isApplicationsDeployment && !isPackagesDeployment);
+    (!isApplicationsDeployment &&
+      !isPackagesDeployment &&
+      !isOperationsDeployment &&
+      !isAnalyticsDeployment);
   const enableOperations =
-    config?.enableOperations ?? config?.features?.operations ?? false;
+    config?.enableOperations ??
+    config?.features?.operations ??
+    isOperationsDeployment ??
+    false;
   const enableAnalytics =
-    config?.enableAnalytics ?? config?.features?.analytics ?? false;
+    config?.enableAnalytics ??
+    config?.features?.analytics ??
+    isAnalyticsDeployment ??
+    false;
 
   const renderHomeView = () => {
+    if (isOperationsDeployment) {
+      return <OperationsView />;
+    }
+    if (isAnalyticsDeployment) {
+      return <AnalyticsView />;
+    }
     if (isApplicationsDeployment) {
       return <ApplicationsView />;
     }
@@ -118,12 +141,6 @@ export default function App() {
     }
     if (enableOgcPackages) {
       return <ApplicationPackagesView />;
-    }
-    if (enableOperations) {
-      return <OperationsView />;
-    }
-    if (enableAnalytics) {
-      return <AnalyticsView />;
     }
     return (
       <DisabledModuleView message="No management modules are currently enabled." />

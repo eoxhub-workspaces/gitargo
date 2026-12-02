@@ -227,6 +227,26 @@ console.log(`Application BASE_PATH is set to: "${BASE_PATH}"`);
 const serveIndex = (req, res) => {
   const indexPath = path.join(__dirname, "public", "index.html");
 
+  // Dynamically determine effective base path from reverse proxy headers or URL
+  const forwardedPrefix = req.headers['x-forwarded-prefix'];
+  let effectiveBasePath = BASE_PATH;
+
+  if (forwardedPrefix) {
+    effectiveBasePath = forwardedPrefix.replace(/\/$/, "");
+  } else if (req.originalUrl) {
+    const cleanUrl = req.originalUrl.split('?')[0];
+    const m = cleanUrl.match(/^(.*?)\/(operations|analytics|packages|applications|workflows|executions|resources|new|edit|history|api)(\/|$)/);
+    if (m && m[1]) {
+      effectiveBasePath = m[1];
+    } else if (cleanUrl.includes('gitargo-dev')) {
+      const parts = cleanUrl.split('/');
+      const svcIdx = parts.findIndex(p => p.startsWith('gitargo-dev'));
+      if (svcIdx >= 0) {
+        effectiveBasePath = parts.slice(0, svcIdx + 1).join('/');
+      }
+    }
+  }
+
   fs.readFile(indexPath, "utf8", (err, data) => {
     if (err) {
       return res.status(500).send("Error loading index.html");
@@ -234,11 +254,26 @@ const serveIndex = (req, res) => {
     // Inject the BASE_PATH into the head so the SPA can read it
     const injectedData = data.replace(
       "<head>",
-      `<head><script>window.BASE_PATH = "${BASE_PATH}";</script>`
+      `<head><script>window.BASE_PATH = "${effectiveBasePath}";</script>`
     );
     res.send(injectedData);
   });
 };
+
+// Intercept requests containing /assets/ or /static/ with proxy prefixes (e.g. /services/.../gitargo-dev-analytics/assets/...)
+app.use((req, res, next) => {
+  const assetsIdx = req.url.indexOf('/assets/');
+  if (assetsIdx > 0) {
+    req.url = req.url.substring(assetsIdx);
+    return express.static(path.join(__dirname, "public"))(req, res, next);
+  }
+  const staticIdx = req.url.indexOf('/static/');
+  if (staticIdx > 0) {
+    req.url = req.url.substring(staticIdx);
+    return express.static(path.join(__dirname, "public"))(req, res, next);
+  }
+  next();
+});
 
 // 1. Serve static files from the public directory
 if (BASE_PATH !== "") {
@@ -548,6 +583,20 @@ if (BASE_PATH !== "") {
   const cleanBasePath = BASE_PATH.replace(/\/$/, "");
   app.use(`${cleanBasePath}/api`, apiRouter);
 }
+
+// Intercept requests containing /api/ with dynamic proxy prefixes (e.g. /services/.../gitargo-dev-analytics/api/...)
+app.use((req, res, next) => {
+  const apiIndex = req.url.indexOf('/api/');
+  if (apiIndex > 0) {
+    req.url = req.url.substring(apiIndex);
+    return apiRouter(req, res, next);
+  }
+  if (req.url.endsWith('/api')) {
+    req.url = '/api';
+    return apiRouter(req, res, next);
+  }
+  next();
+});
 
 // Always mount on /api as a fallback
 app.use('/api', apiRouter);
