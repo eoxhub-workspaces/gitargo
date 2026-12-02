@@ -65,7 +65,7 @@ function getTelemetryS3Client() {
   return new S3Client(clientConfig);
 }
 
-const BACKFILL_DAYS = parseInt(process.env.TELEMETRY_BACKFILL_DAYS || '10', 10);
+const BACKFILL_DAYS = parseInt(process.env.TELEMETRY_BACKFILL_DAYS || '30', 10);
 
 /**
  * Returns Hive-partitioned path for a given date and telemetry type.

@@ -96,7 +96,7 @@ export const AnalyticsView: React.FC = () => {
   const handleConfirmClearHistoric = async () => {
     setClearingHistoric(true);
     try {
-      const res = await clearHistoricTelemetry(true, 10, "analytics");
+      const res = await clearHistoricTelemetry(true, 30, "analytics");
       if (res.success) {
         toast.success(`Analytics cold data deleted (${res.deletedCount} files). Re-sync initiated!`);
         setClearModalOpen(false);
@@ -518,10 +518,10 @@ export const AnalyticsView: React.FC = () => {
                 </div>
                 <div className="h-44 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={fileBrowserPoints} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
+                    <BarChart data={fileBrowserPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} />
                       <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                      <YAxis />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                       <Tooltip />
                       <Bar dataKey="downloads" name="Presigned Downloads" fill="#f97316" radius={[4, 4, 0, 0]} />
                     </BarChart>
@@ -736,10 +736,10 @@ export const AnalyticsView: React.FC = () => {
                       <h4 className="text-xs font-semibold text-gray-700 uppercase mb-2">Most Accessed Collections</h4>
                       <div className="h-44 w-full">
                         <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={topStacCollections} margin={{ top: 5, right: 30, left: 0, bottom: 5 }}>
+                          <BarChart data={topStacCollections} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                             <CartesianGrid strokeDasharray="3 3" vertical={false} />
                             <XAxis dataKey="collection" tick={{ fontSize: 11 }} />
-                            <YAxis />
+                            <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                             <Tooltip />
                             <Bar dataKey="count" name="Access Count" fill="#004170" radius={[4, 4, 0, 0]} />
                           </BarChart>
@@ -1008,7 +1008,7 @@ export const AnalyticsView: React.FC = () => {
                   .
                 </p>
                 <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
-                  <span className="font-semibold">Recreation Notice:</span> After deletion, the archiver will automatically re-extract fresh daily analytics partitions for the last 10 days from your workspace.
+                  <span className="font-semibold">Recreation Notice:</span> After deletion, the archiver will automatically re-extract fresh daily analytics partitions for the last 30 days from your workspace.
                 </div>
               </div>
             </div>
@@ -1082,10 +1082,10 @@ export const AnalyticsView: React.FC = () => {
               {stacMutationPoints.length > 0 ? (
                 <div className="h-56 w-full">
                   <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={stacMutationPoints} margin={{ top: 10, right: 30, left: 0, bottom: 5 }}>
+                    <BarChart data={stacMutationPoints} margin={{ top: 10, right: 30, left: 10, bottom: 5 }}>
                       <CartesianGrid strokeDasharray="3 3" vertical={false} />
                       <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                      <YAxis />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                       <Tooltip />
                       <Bar dataKey="searches" name="Searches" fill="#004170" stackId="stac" />
                       <Bar dataKey="creates" name="Creates (POST)" fill="#10b981" stackId="stac" />

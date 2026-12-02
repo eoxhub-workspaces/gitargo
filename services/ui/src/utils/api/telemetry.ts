@@ -35,7 +35,7 @@ export const getAnalyticsTelemetry = async (
  * Manually triggers the Parquet archiver backfill.
  */
 export const triggerTelemetryArchiver = async (
-  backfillDays = 10,
+  backfillDays = 30,
   force = false
 ): Promise<{ success: boolean; operationsArchived: number; analyticsArchived: number }> => {
   const response = await api.post("/telemetry/archiver/trigger", {
@@ -50,7 +50,7 @@ export const triggerTelemetryArchiver = async (
  */
 export const clearHistoricTelemetry = async (
   rearchive = true,
-  backfillDays = 10,
+  backfillDays = 30,
   type = "all"
 ): Promise<ClearColdStorageResponse> => {
   const response = await api.post<ClearColdStorageResponse>("/telemetry/cold-storage/clear", {

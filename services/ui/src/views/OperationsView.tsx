@@ -175,7 +175,7 @@ export const OperationsView: React.FC = () => {
   const handleConfirmClearHistoric = async () => {
     setClearingHistoric(true);
     try {
-      const res = await clearHistoricTelemetry(true, 10, "all");
+      const res = await clearHistoricTelemetry(true, 30, "all");
       if (res.success) {
         toast.success(
           `Historic data deleted (${res.deletedCount} files). Re-sync initiated!`
@@ -220,11 +220,12 @@ export const OperationsView: React.FC = () => {
   // Active Failing Pods
   const failingPods = items.filter(
     (item) =>
-      item.is_failing ||
-      item.is_crashloop ||
-      (item.status !== "Running" &&
-        item.status !== "Succeeded" &&
-        item.status !== "Completed")
+      item.status !== "Terminated" &&
+      (item.is_failing ||
+        item.is_crashloop ||
+        (item.status !== "Running" &&
+          item.status !== "Succeeded" &&
+          item.status !== "Completed"))
   );
   const crashLoopingPods = items.filter((item) => item.is_crashloop);
 
@@ -547,10 +548,10 @@ export const OperationsView: React.FC = () => {
           )}
           {logPoints.length > 0 ? (
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={logPoints} margin={{ top: 10, right: 30, left: 0, bottom: 10 }}>
+              <BarChart data={logPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                 <Tooltip
                   content={({ active, payload, label }) => {
                     if (!active || !payload || !payload.length) return null;
@@ -656,10 +657,19 @@ export const OperationsView: React.FC = () => {
           )}
           {hasAnyRecordedLatency ? (
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={latencyPoints} margin={{ top: 10, right: 30, left: 0, bottom: 10 }}>
+              <LineChart data={latencyPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                <YAxis unit="ms" />
+                <YAxis
+                  tick={{ fontSize: 11 }}
+                  width={50}
+                  tickFormatter={(val: number) => {
+                    if (val >= 1000) {
+                      return `${(val / 1000).toFixed(1)}s`;
+                    }
+                    return `${Math.round(val)}ms`;
+                  }}
+                />
                 <Tooltip
                   content={({ active, payload, label }) => {
                     if (!active || !payload || !payload.length) return null;
@@ -793,13 +803,19 @@ export const OperationsView: React.FC = () => {
           )}
           {hasAnyRecordedEgress ? (
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={egressPoints} margin={{ top: 10, right: 30, left: 0, bottom: 10 }}>
+              <BarChart data={egressPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="time" tick={{ fontSize: 11 }} />
                 <YAxis
+                  tick={{ fontSize: 11 }}
+                  width={55}
                   tickFormatter={(val: number) => {
                     if (val === 0) return "0 B";
                     const mb = val / (1024 * 1024);
+                    if (mb < 1) {
+                      const kb = val / 1024;
+                      return `${kb.toFixed(0)} KB`;
+                    }
                     if (mb < 1024) return `${mb.toFixed(0)} MB`;
                     return `${(mb / 1024).toFixed(1)} GB`;
                   }}
@@ -886,7 +902,7 @@ export const OperationsView: React.FC = () => {
           </div>
           <div className="h-60 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dailyHistory} margin={{ top: 10, right: 30, left: 0, bottom: 10 }}>
+              <AreaChart data={dailyHistory} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <defs>
                   <linearGradient id="critGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#e11d48" stopOpacity={0.4} />
@@ -899,7 +915,7 @@ export const OperationsView: React.FC = () => {
                 </defs>
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                 <Tooltip />
                 <Area
                   type="monotone"
@@ -1060,6 +1076,11 @@ export const OperationsView: React.FC = () => {
                   {items.map((item, idx) => {
                     const isCrash = item.is_crashloop;
                     const isFailing = item.is_failing;
+                    const isRecentRestart =
+                      item.restart_count > 0 &&
+                      (!item.last_restart_time ||
+                        Date.now() - new Date(item.last_restart_time).getTime() < 24 * 3600 * 1000);
+
                     return (
                       <tr key={`crash-${item.pod}-${item.container}-${idx}`} className="hover:bg-gray-50 transition-colors">
                         <td className="px-4 py-3">
@@ -1070,19 +1091,19 @@ export const OperationsView: React.FC = () => {
                         </td>
                         <td className="px-4 py-3">
                           {isCrash ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 animate-pulse">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 animate-pulse whitespace-nowrap">
                               CrashLoopBackOff
                             </span>
                           ) : isFailing ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-rose-100 text-rose-800 whitespace-nowrap">
                               Failing / Degraded
                             </span>
-                          ) : item.restart_count > 0 ? (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">
-                              Recovered ({item.restart_count} restarts)
+                          ) : isRecentRestart ? (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 whitespace-nowrap">
+                              Recovered
                             </span>
                           ) : (
-                            <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800 whitespace-nowrap">
                               Stable
                             </span>
                           )}
@@ -1092,9 +1113,12 @@ export const OperationsView: React.FC = () => {
                             {item.restart_count}
                           </span>
                         </td>
-                        <td className="px-4 py-3 text-xs text-gray-500">
+                        <td className="px-4 py-3 text-xs text-gray-500 font-mono">
                           {item.last_restart_time
-                            ? new Date(item.last_restart_time).toLocaleString()
+                            ? (() => {
+                                const d = new Date(item.last_restart_time);
+                                return `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+                              })()
                             : "No recent crashes"}
                         </td>
                         <td className="px-4 py-3 font-mono text-xs">
@@ -1278,7 +1302,7 @@ export const OperationsView: React.FC = () => {
                   .
                 </p>
                 <div className="mt-3 p-3 bg-amber-50 border border-amber-200 rounded text-xs text-amber-800">
-                  <span className="font-semibold">Recreation Notice:</span> After deletion, the archiver will automatically re-extract fresh daily partitions for the last 10 days, replacing stale or prefilled historical states with live Kubernetes and Trivy metrics.
+                  <span className="font-semibold">Recreation Notice:</span> After deletion, the archiver will automatically re-extract fresh daily partitions for the last 30 days, replacing stale or prefilled historical states with live Kubernetes and Trivy metrics.
                 </div>
               </div>
             </div>

@@ -92,7 +92,7 @@ test("handles Clear Historic Data confirmation modal in AnalyticsView", async ()
   confirmBtn.click();
 
   await waitFor(() => {
-    expect(clearSpy).toHaveBeenCalledWith(true, 10, "analytics");
+    expect(clearSpy).toHaveBeenCalledWith(true, 30, "analytics");
   });
 });
 

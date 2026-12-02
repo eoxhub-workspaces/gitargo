@@ -228,7 +228,14 @@ async function extractOperationsMetrics(namespace, options = {}) {
     for (const pod of pods) {
       const podName = pod.metadata?.name;
       if (!podName || podName === 'unknown') continue;
+
+      // Skip terminating pods (pods marked for deletion during rollout)
+      if (pod.metadata?.deletionTimestamp) continue;
+
       const phase = pod.status?.phase || 'Unknown';
+      // Skip dead evicted pods
+      if (phase === 'Failed' && pod.status?.reason === 'Evicted') continue;
+
       const startTime = pod.status?.startTime ? new Date(pod.status.startTime).getTime() : targetTimeMs;
       const uptimeSeconds = Math.max(0, Math.floor((targetTimeMs - startTime) / 1000));
 
@@ -304,7 +311,8 @@ async function extractOperationsMetrics(namespace, options = {}) {
           }
 
           const isTerminalSuccess = phase === 'Succeeded' || phase === 'Completed';
-          isCurrentlyFailing = isCrashLoop || isWaitingError || isRecentCrash || (!isTerminalSuccess && phase !== 'Running');
+          const isPendingInit = phase === 'Pending' && !isWaitingError && !isCrashLoop;
+          isCurrentlyFailing = isCrashLoop || isWaitingError || (!isReady && isRecentCrash) || (phase === 'Failed') || (!isTerminalSuccess && phase !== 'Running' && !isPendingInit);
           activeErrorCount = podErrors > 0 ? podErrors : (isCurrentlyFailing ? 1 : 0);
         }
 
@@ -362,10 +370,25 @@ async function extractOperationsMetrics(namespace, options = {}) {
     });
   }
 
-  // Preserve any pods that logged errors in Loki during this window but were not in active K8s pods
-  const coveredPods = new Set(records.map(r => r.pod));
+  // Attribute or preserve any pods that logged errors in Loki during this window
+  const workloadMap = {};
+  for (const r of records) {
+    const wName = r.pod.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '').replace(/-[a-z0-9]{5}$/i, '');
+    workloadMap[wName] = r;
+  }
+
   for (const [errPod, count] of Object.entries(podLogErrors)) {
-    if (errPod && errPod !== 'unknown' && !coveredPods.has(errPod) && count > 0) {
+    if (!errPod || errPod === 'unknown' || count <= 0) continue;
+    const wName = errPod.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '').replace(/-[a-z0-9]{5}$/i, '');
+    const activeWorkload = workloadMap[wName];
+
+    if (activeWorkload) {
+      // Workload is currently running in K8s! Attribute errors to the active workload without creating a phantom row
+      if (activeWorkload.pod !== errPod) {
+        activeWorkload.error_count = (activeWorkload.error_count || 0) + Number(count);
+      }
+    } else {
+      // Completely terminated workload that is no longer running in K8s
       records.push({
         timestamp: targetTimeMs,
         timestamp_iso: timestampIso,
@@ -376,7 +399,7 @@ async function extractOperationsMetrics(namespace, options = {}) {
         uptime_seconds: 0,
         restart_count: 0,
         error_count: Number(count),
-        is_failing: true,
+        is_failing: false,
         is_crashloop: false,
         last_restart_time: null,
         cpu_usage_cores: 0,

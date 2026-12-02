@@ -237,7 +237,7 @@ function createTelemetryRouter(ctx = {}) {
    */
   router.post('/archiver/trigger', async (req, res) => {
     try {
-      const backfillDays = parseInt(req.body?.backfillDays || '10', 10);
+      const backfillDays = parseInt(req.body?.backfillDays || process.env.TELEMETRY_BACKFILL_DAYS || '30', 10);
       const result = await archiveTelemetry({
         backfillDays,
         k8sContext: { coreV1Api, customObjectsApi },
@@ -258,7 +258,7 @@ function createTelemetryRouter(ctx = {}) {
     try {
       const type = req.body?.type || 'all';
       const rearchive = req.body?.rearchive !== false;
-      const backfillDays = parseInt(req.body?.backfillDays || '10', 10);
+      const backfillDays = parseInt(req.body?.backfillDays || process.env.TELEMETRY_BACKFILL_DAYS || '30', 10);
       const namespace = req.body?.namespace || req.query?.namespace || process.env.ARGO_NAMESPACE || 'default';
 
       const result = await deleteHistoricTelemetry({

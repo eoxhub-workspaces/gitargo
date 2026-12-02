@@ -137,7 +137,7 @@ test("handles Clear Historic Data confirmation modal and triggers deletion", asy
   fireEvent.click(confirmBtn);
 
   await waitFor(() => {
-    expect(clearSpy).toHaveBeenCalledWith(true, 10, "all");
+    expect(clearSpy).toHaveBeenCalledWith(true, 30, "all");
   });
 });
 

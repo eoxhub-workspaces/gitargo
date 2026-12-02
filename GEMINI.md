@@ -46,13 +46,13 @@ This file contains instructions and context for Gemini CLI agents working on the
 - `AWS_ENDPOINT_URL` / `S3_ENDPOINT`: S3 endpoint URL.
 - `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY` & `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_KEY`: Credentials for S3 storage.
 - `TELEMETRY_CRON_SCHEDULE`: Cron pattern for telemetry archiving (default `0 2 * * *`).
-- `TELEMETRY_BACKFILL_DAYS`: Number of days in the past to inspect and backfill missing Parquet files (default `10`).
+- `TELEMETRY_BACKFILL_DAYS`: Number of days in the past to inspect and backfill missing Parquet files (default `30`).
 
 ## Features
 ### Operations & Analytics Dashboards
 - **Operations Dashboard:** Actionable operational observability combining hot telemetry (Prometheus & Loki) with pod error rates, crash status, uptime tracking, and Trivy security vulnerabilities.
 - **Analytics Dashboard:** Workspace/namespace application usage tracking with pluggable extractors for the eoAPI Geospatial Suite (STAC collection access, searches & CRUD mutations, TiTiler raster layer rendering, TiPg vector feature queries), S3 File Browser public downloads (workspace-ui presigned URLs), and SPA Matomo events. Automatically isolates and groups suite services with collapsible idle states while rendering inactive/undeployed services cleanly.
-- **Cold Parquet Storage:** Resilient internal CRON archiver generating Hive-partitioned (`year=YYYY/month=MM/day=DD`) Parquet files in S3, fully compatible with Grafana's Parquet datasource and supporting automatic 10-day backfilling.
+- **Cold Parquet Storage:** Resilient internal CRON archiver generating Hive-partitioned (`year=YYYY/month=MM/day=DD`) Parquet files in S3, fully compatible with Grafana's Parquet datasource and supporting automatic 30-day backfilling.
 
 ### OGC Application Packages (CWL)
 Users can load remote CWL application package definitions (e.g. from GitHub), configure input parameters, and execute them on Kubernetes using `cwltool`. Executions automatically output results into their isolated `/workspace/results` folder on the `jupyterhub-home` PVC.
