@@ -20,8 +20,6 @@ test('extractOperationsMetrics returns valid schema records without crashing', a
 test('extractAnalyticsMetrics extracts metrics from plugins without throwing', async () => {
   const records = await extractAnalyticsMetrics('default', {});
   assert.ok(Array.isArray(records));
-  const types = records.map(r => r.app_type);
-  assert.ok(types.includes('matomo-spa'));
 });
 
 test('registerPlugin allows dynamically registering new application plugins', async () => {

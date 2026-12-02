@@ -265,14 +265,21 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
   await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
 
   // Initially collapsed with "Inactive in this workspace"
-  expect(screen.getByText(/Inactive in this workspace/i)).toBeInTheDocument();
-  expect(screen.getByText(/Click to expand/i)).toBeInTheDocument();
+  expect(screen.getAllByText(/Inactive in this workspace/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Click to expand/i).length).toBeGreaterThan(0);
 
-  // Click to expand
-  const expandBtn = screen.getByText(/Click to expand/i);
-  expandBtn.click();
+  // Click to expand eoAPI
+  const expandBtns = screen.getAllByText(/Click to expand/i);
+  expandBtns[0].click();
 
   // Now shows the suite details and a Collapse button
   expect(await screen.findByText(/Collapse/i)).toBeInTheDocument();
   expect(screen.getAllByText(/Service Not Running or Idle/i).length).toBeGreaterThan(0);
+
+  // Click to expand Matomo if second button exists
+  if (expandBtns[1]) {
+    expandBtns[1].click();
+    expect(await screen.findByText(/Matomo Analytics Not Configured/i)).toBeInTheDocument();
+  }
+  expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
 });

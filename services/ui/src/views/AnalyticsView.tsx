@@ -28,7 +28,8 @@ import {
   ClipboardDocumentCheckIcon,
   ExclamationTriangleIcon,
   ChevronRightIcon,
-  FolderIcon
+  FolderIcon,
+  ChartPieIcon
 } from "@heroicons/react/24/outline";
 import {
   BarChart,
@@ -302,6 +303,15 @@ export const AnalyticsView: React.FC = () => {
       ? data.trends.fileBrowser.totalPresigned
       : Object.values(allFilesMap).reduce((a, b) => a + b, 0) || totalPresignedToday;
 
+  // --- Matomo SPA Analytics ---
+  const matomoItems = items.filter((i) => i.app_type === "matomo-spa");
+  const isMatomoActive = matomoItems.some((i) => (i.request_count || 0) > 0);
+  const totalMatomoEvents = matomoItems.reduce((acc, i) => acc + (i.request_count || 0), 0);
+  const matomoCategories = matomoItems.map((i) => ({
+    name: i.event_category || i.event_name || "General",
+    count: i.request_count || 0
+  }));
+
   // Aggregated traffic by app type for Pie Chart
   const appShareData = Object.entries(summary.byAppType)
     .filter(([, val]) => val.total_requests > 0)
@@ -324,6 +334,17 @@ export const AnalyticsView: React.FC = () => {
       setEoapiCollapsed(false);
     }
   }, [isEoapiSuiteActive]);
+
+  // Collapsible state for Matomo
+  const [matomoCollapsed, setMatomoCollapsed] = useState(false);
+
+  useEffect(() => {
+    if (!isMatomoActive) {
+      setMatomoCollapsed(true);
+    } else {
+      setMatomoCollapsed(false);
+    }
+  }, [isMatomoActive]);
 
   if (loading) {
     return (
@@ -846,6 +867,134 @@ export const AnalyticsView: React.FC = () => {
             )}
           </div>
         </div>
+      )}
+
+      {/* ============================================================ */}
+      {/* --- VISUAL GROUP: MATOMO SPA USER ANALYTICS --- */}
+      {/* ============================================================ */}
+      {!isMatomoActive && matomoCollapsed ? (
+        <div className="border border-gray-200 bg-gray-50/70 rounded-xl p-4 transition-all">
+          <button
+            type="button"
+            onClick={() => setMatomoCollapsed(false)}
+            className="w-full flex items-center justify-between focus:outline-none"
+          >
+            <div className="flex items-center space-x-3">
+              <div className="p-2 bg-gray-200 rounded-lg text-gray-400">
+                <ChartPieIcon className="h-5 w-5" />
+              </div>
+              <div className="text-left">
+                <div className="flex items-center space-x-2">
+                  <h3 className="text-sm font-bold text-gray-700">Web Analytics &amp; User Events (Matomo SPA)</h3>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-200 text-gray-600">
+                    Inactive in this workspace
+                  </span>
+                </div>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  Matomo analytics is not configured or idle in this namespace. Click to expand.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium">
+              <span>Expand</span>
+              <ChevronRightIcon className="h-4 w-4 text-gray-400" />
+            </div>
+          </button>
+        </div>
+      ) : (
+        <div className="border border-purple-200 bg-purple-50/20 rounded-xl p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-purple-100 pb-3">
+            <div className="flex items-center space-x-2.5">
+              <div className="p-2 bg-purple-600 rounded-lg text-white">
+                <ChartPieIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-gray-900">Web Analytics &amp; User Events (Matomo SPA)</h2>
+                <p className="text-xs text-gray-500">
+                  Client-side SPA user interactions, pageviews, and custom workflow triggers
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-2">
+              <span
+                className={`text-xs px-2.5 py-1 rounded font-semibold ${
+                  isMatomoActive
+                    ? "bg-emerald-100 text-emerald-800"
+                    : "bg-gray-100 text-gray-600"
+                }`}
+              >
+                {isMatomoActive ? "Active Tracking" : "Inactive in Workspace"}
+              </span>
+              {!isMatomoActive && (
+                <button
+                  type="button"
+                  onClick={() => setMatomoCollapsed(true)}
+                  className="text-xs text-gray-500 hover:text-gray-800 underline ml-2"
+                >
+                  Collapse
+                </button>
+              )}
+            </div>
+          </div>
+
+          {!isMatomoActive ? (
+            <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
+                  <ChartPieIcon className="h-5 w-5" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-semibold text-gray-700">Matomo Analytics Not Configured</h4>
+                  <p className="text-[11px] text-gray-400 mt-0.5">
+                    No MATOMO_URL or MATOMO_TOKEN_AUTH configured for this workspace. Client-side tracking is idle.
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
+                Not Configured
+              </span>
+            </div>
+          ) : (
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Total Triggered Events</span>
+                <p className="text-2xl font-bold text-purple-700 mt-1">{totalMatomoEvents.toLocaleString()}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Client interaction events</p>
+              </div>
+              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
+                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Tracked Categories</span>
+                <p className="text-2xl font-bold text-gray-900 mt-1">{matomoCategories.length}</p>
+                <p className="text-xs text-gray-400 mt-0.5">Active event groups</p>
+              </div>
+            </div>
+
+            {matomoCategories.length > 0 && (
+              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
+                <h4 className="text-xs font-semibold text-gray-700 uppercase mb-3">Event Categories</h4>
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200 text-xs">
+                    <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
+                      <tr>
+                        <th className="px-3 py-2 text-left">Category / Label</th>
+                        <th className="px-3 py-2 text-left">Trigger Count</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 bg-white">
+                      {matomoCategories.map((c, idx) => (
+                        <tr key={idx} className="hover:bg-gray-50">
+                          <td className="px-3 py-2 font-medium text-gray-800">{c.name}</td>
+                          <td className="px-3 py-2 text-purple-700 font-bold">{c.count.toLocaleString()} triggers</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
       )}
 
       {/* Traffic Distribution Across Active Applications */}
