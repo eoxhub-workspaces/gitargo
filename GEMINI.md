@@ -20,9 +20,34 @@ This file contains instructions and context for Gemini CLI agents working on the
 - `GITLAB_PACKAGES_PATH`: Subfolder in GitLab for saving CWL Application Packages (default `packages`).
 - `JUPYTERHUB_PVC_NAME`: Name of the shared PersistentVolumeClaim (default `jupyterhub-home`) mounted into executions with `subPath: <username>`.
 - `JUPYTER_PVC_MOUNT_PATH`: Mount point on the Gitargo API pod for workspace file browsing (default `/shared-workspace`).
-- `ARGO_PROFILES`: JSON string defining resource profiles in JupyterHub `kubespawner_override` format.
+- `ARGO_PROFILES`: JSON string defining resource profiles in JupyterHub `kubespawner_override` format. Supports `node_selector` or `node_affinity_required` (which maps to Kubernetes `affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution.nodeSelectorTerms`).
   ```json
   {
+    "mem_2": {
+      "display_name": "2 GB RAM, 1 CPUs",
+      "kubespawner_override": {
+        "mem_guarantee": "1.8G",
+        "mem_limit": "2G",
+        "cpu_guarantee": 0.5,
+        "cpu_limit": 1.0,
+        "node_affinity_required": [
+          {
+            "matchExpressions": [
+              {
+                "key": "cce.cloud.com/cce-nodepool",
+                "operator": "In",
+                "values": ["worker", "user"]
+              }
+            ]
+          }
+        ],
+        "allowed_groups": ["/hub-test-ws1", "/hub-test-ws2", "/hub-test-ws5"],
+        "tolerations": [
+          { "key": "hub.jupyter.org/dedicated", "operator": "Equal", "value": "user", "effect": "NoSchedule" },
+          { "key": "hub.jupyter.org_dedicated", "operator": "Equal", "value": "user", "effect": "NoSchedule" }
+        ]
+      }
+    },
     "gpu": {
       "display_name": "12 GB RAM, 3 CPUs, 1 GPU",
       "kubespawner_override": {

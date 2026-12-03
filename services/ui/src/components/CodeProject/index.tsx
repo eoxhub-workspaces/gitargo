@@ -32,7 +32,7 @@ import {
 } from "../../utils/forms";
 import { useDarkMode } from "../global/DarkModeSwitch/userDarkMode";
 
-const extractAvailableTemplates = (parsed: any): string[] => {
+export const extractAvailableTemplates = (parsed: any): string[] => {
   if (!parsed) return [];
   const isCron = parsed.kind === "CronWorkflow";
   const spec = isCron ? parsed.spec?.workflowSpec : parsed.spec;
@@ -44,7 +44,7 @@ const extractAvailableTemplates = (parsed: any): string[] => {
     .filter(Boolean);
 };
 
-const extractResourcesAndScheduling = (
+export const extractResourcesAndScheduling = (
   parsed: any,
   configProfiles: Record<string, any> = {}
 ): IResourcePlacementState => {
@@ -83,7 +83,7 @@ const extractResourcesAndScheduling = (
   };
 };
 
-const injectResourcesAndScheduling = (
+export const injectResourcesAndScheduling = (
   parsed: any,
   state: IResourcePlacementState,
   configProfiles: Record<string, any> = {}
@@ -153,6 +153,15 @@ const injectResourcesAndScheduling = (
           template.nodeSelector = translated.nodeSelector;
         } else {
           delete template.nodeSelector;
+        }
+
+        if (
+          translated.affinity &&
+          Object.keys(translated.affinity).length > 0
+        ) {
+          template.affinity = translated.affinity;
+        } else {
+          delete template.affinity;
         }
       }
     });
@@ -502,6 +511,12 @@ export default function CodeProject() {
               Object.keys(translated.nodeSelector).length > 0
             ) {
               mainTemplate.nodeSelector = translated.nodeSelector;
+            }
+            if (
+              translated.affinity &&
+              Object.keys(translated.affinity).length > 0
+            ) {
+              mainTemplate.affinity = translated.affinity;
             }
           }
 
