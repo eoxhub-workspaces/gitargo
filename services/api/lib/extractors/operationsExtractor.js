@@ -206,11 +206,11 @@ async function extractOperationsMetrics(namespace, options = {}) {
       }
     } else {
       // Fallback: try cAdvisor network transmit bytes if NetObserv has no namespace records
-      const cadvisorQuery = `sum by (pod) (increase(container_network_transmit_bytes_total{namespace="${targetNamespace}"}[${egressWindow}]))`;
+      const cadvisorQuery = `sum by (pod, name) (increase(container_network_transmit_bytes_total{namespace="${targetNamespace}"}[${egressWindow}])) or sum by (pod, name) (increase(container_network_transmit_bytes_total{name=~".*_${targetNamespace}_.*"}[${egressWindow}]))`;
       const cadvisorData = await queryPrometheus(cadvisorQuery, time);
       if (cadvisorData?.result && Array.isArray(cadvisorData.result)) {
         for (const r of cadvisorData.result) {
-          const p = r.metric?.pod;
+          const p = r.metric?.pod || r.metric?.name?.match(/^k8s_(?:[^_]+)_([^_]+)_/)?.[1];
           if (p) {
             workloadEgress[p] = Math.round(parsePrometheusValue({ result: [r] }));
           }
@@ -262,13 +262,13 @@ async function extractOperationsMetrics(namespace, options = {}) {
         const memLimit = resources.limits?.memory ? String(resources.limits.memory) : '';
         const gpuLimit = resources.limits?.['nvidia.com/gpu'] ? String(resources.limits['nvidia.com/gpu']) : '';
 
-        // Query Prometheus for container CPU
-        const cpuQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}[5m]))`;
+        // Query Prometheus for container CPU (supporting standard pod/namespace labels, CCE name format, and fallback)
+        const cpuQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}[5m])) or sum(rate(container_cpu_usage_seconds_total{name=~"k8s_${cName}_${podName}_${targetNamespace}_.*"}[5m])) or sum(rate(container_cpu_usage_seconds_total{name=~".*_${podName}_.*",name!~".*k8s_POD_.*"}[5m])) or sum(rate(container_cpu_usage_seconds_total{pod=~".*${podName}.*",container!="POD"}[5m]))`;
         const cpuData = await queryPrometheus(cpuQuery, time);
         const cpuCores = parsePrometheusValue(cpuData);
 
-        // Query Prometheus for container Memory
-        const memQuery = `sum(container_memory_working_set_bytes{namespace="${targetNamespace}",pod="${podName}",container="${cName}"})`;
+        // Query Prometheus for container Memory (supporting standard pod/namespace labels, CCE name format, and fallback)
+        const memQuery = `sum(container_memory_working_set_bytes{namespace="${targetNamespace}",pod="${podName}",container="${cName}"}) or sum(container_memory_working_set_bytes{name=~"k8s_${cName}_${podName}_${targetNamespace}_.*"}) or sum(container_memory_working_set_bytes{name=~".*_${podName}_.*",name!~".*k8s_POD_.*"}) or sum(container_memory_working_set_bytes{pod=~".*${podName}.*",container!="POD"})`;
         const memData = await queryPrometheus(memQuery, time);
         const memBytes = parsePrometheusValue(memData);
 

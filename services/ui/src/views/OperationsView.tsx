@@ -1183,7 +1183,7 @@ export const OperationsView: React.FC = () => {
                       : "text-gray-600 hover:text-gray-900"
                   }`}
                 >
-                  CPU Limit
+                  CPU Cores
                 </button>
                 <button
                   type="button"
@@ -1194,7 +1194,7 @@ export const OperationsView: React.FC = () => {
                       : "text-gray-600 hover:text-gray-900"
                   }`}
                 >
-                  RAM Limit (GB)
+                  RAM (GB)
                 </button>
               </div>
             </div>
@@ -1222,12 +1222,16 @@ export const OperationsView: React.FC = () => {
                             <span className="font-bold">{pt.sessions}</span>
                           </div>
                           <div className="flex justify-between space-x-3 text-blue-700">
-                            <span>CPU Limit:</span>
-                            <span className="font-bold">{pt.cpuLimit} cores</span>
+                            <span>CPU (Usage / Limit):</span>
+                            <span className="font-bold">
+                              {(pt.cpuUsage ?? 0).toFixed(2)} / {(pt.cpuLimit ?? 0).toFixed(1)} cores
+                            </span>
                           </div>
                           <div className="flex justify-between space-x-3 text-purple-700">
-                            <span>RAM Limit:</span>
-                            <span className="font-bold">{pt.memLimitGb} GB</span>
+                            <span>RAM (Usage / Limit):</span>
+                            <span className="font-bold">
+                              {(pt.memUsageGb ?? 0).toFixed(2)} / {(pt.memLimitGb ?? 0).toFixed(1)} GB
+                            </span>
                           </div>
                           {pt.gpus > 0 && (
                             <div className="flex justify-between space-x-3 text-emerald-700">
@@ -1247,10 +1251,16 @@ export const OperationsView: React.FC = () => {
                     <Bar dataKey="sessions" name="Sessions" fill="#6366f1" radius={[4, 4, 0, 0]} />
                   )}
                   {jupyterMetricMode === "cpu" && (
-                    <Bar dataKey="cpuLimit" name="CPU Cores (Limit)" fill="#3b82f6" radius={[4, 4, 0, 0]} />
+                    <>
+                      <Bar dataKey="cpuUsage" name="CPU Usage (Cores)" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="cpuLimit" name="CPU Limit (Cores)" fill="#93c5fd" radius={[4, 4, 0, 0]} />
+                    </>
                   )}
                   {jupyterMetricMode === "mem" && (
-                    <Bar dataKey="memLimitGb" name="RAM Limit (GB)" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                    <>
+                      <Bar dataKey="memUsageGb" name="RAM Usage (GB)" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="memLimitGb" name="RAM Limit (GB)" fill="#c4b5fd" radius={[4, 4, 0, 0]} />
+                    </>
                   )}
                 </BarChart>
               </ResponsiveContainer>

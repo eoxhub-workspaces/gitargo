@@ -436,7 +436,7 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
         const podImages = {};
         const podLatencies = {};
         const podEgress = {};
-        const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: new Set() };
+        const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set() };
 
         while ((record = await cursor.next())) {
           dayPods++;
@@ -492,15 +492,17 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
             jupyter.users.add(u);
 
-            if (record.cpu_limit) {
-              const str = String(record.cpu_limit).trim();
+            const cpuStr = record.cpu_limit || record.cpu_request;
+            if (cpuStr) {
+              const str = String(cpuStr).trim();
               const v = parseFloat(str);
               if (!isNaN(v)) {
                 jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
               }
             }
-            if (record.memory_limit) {
-              const str = String(record.memory_limit).trim();
+            const memStr = record.memory_limit || record.memory_request;
+            if (memStr) {
+              const str = String(memStr).trim();
               const num = parseFloat(str);
               if (!isNaN(num)) {
                 if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
@@ -512,6 +514,13 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             if (record.gpu_limit) {
               const g = parseInt(String(record.gpu_limit), 10);
               if (!isNaN(g)) jupyter.gpus += g;
+            }
+
+            if (record.cpu_usage_cores) {
+              jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
+            }
+            if (record.memory_usage_bytes) {
+              jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
             }
           }
         }
@@ -526,13 +535,15 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
                 jupyter.sessions++;
                 jupyter.users.add(u);
 
-                if (record.cpu_limit) {
-                  const str = String(record.cpu_limit).trim();
+                const cpuStr = record.cpu_limit || record.cpu_request;
+                if (cpuStr) {
+                  const str = String(cpuStr).trim();
                   const v = parseFloat(str);
                   if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
                 }
-                if (record.memory_limit) {
-                  const str = String(record.memory_limit).trim();
+                const memStr = record.memory_limit || record.memory_request;
+                if (memStr) {
+                  const str = String(memStr).trim();
                   const num = parseFloat(str);
                   if (!isNaN(num)) {
                     if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
@@ -545,6 +556,13 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
                   const g = parseInt(String(record.gpu_limit), 10);
                   if (!isNaN(g)) jupyter.gpus += g;
                 }
+              }
+
+              if (record.cpu_usage_cores) {
+                jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
+              }
+              if (record.memory_usage_bytes) {
+                jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
               }
             }
           }
@@ -578,6 +596,8 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             sessions: jupyter.sessions,
             cpuLimit: Number(jupyter.cpuLimit.toFixed(1)),
             memLimitGb: Number(jupyter.memLimitGb.toFixed(1)),
+            cpuUsage: Number(jupyter.cpuUsage.toFixed(2)),
+            memUsageGb: Number(jupyter.memUsageGb.toFixed(2)),
             gpus: jupyter.gpus,
             users: Array.from(jupyter.users)
           },
@@ -585,20 +605,22 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
         };
       } catch (err) {
         if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
-          const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: new Set() };
+          const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set() };
           for (const record of liveRecords) {
             if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
               const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
               if (!jupyter.users.has(u)) {
                 jupyter.sessions++;
                 jupyter.users.add(u);
-                if (record.cpu_limit) {
-                  const str = String(record.cpu_limit).trim();
+                const cpuStr = record.cpu_limit || record.cpu_request;
+                if (cpuStr) {
+                  const str = String(cpuStr).trim();
                   const v = parseFloat(str);
                   if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
                 }
-                if (record.memory_limit) {
-                  const str = String(record.memory_limit).trim();
+                const memStr = record.memory_limit || record.memory_request;
+                if (memStr) {
+                  const str = String(memStr).trim();
                   const num = parseFloat(str);
                   if (!isNaN(num)) {
                     if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
@@ -611,6 +633,13 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
                   const g = parseInt(String(record.gpu_limit), 10);
                   if (!isNaN(g)) jupyter.gpus += g;
                 }
+              }
+
+              if (record.cpu_usage_cores) {
+                jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
+              }
+              if (record.memory_usage_bytes) {
+                jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
               }
             }
           }
@@ -636,6 +665,8 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
               sessions: jupyter.sessions,
               cpuLimit: Number(jupyter.cpuLimit.toFixed(1)),
               memLimitGb: Number(jupyter.memLimitGb.toFixed(1)),
+              cpuUsage: Number(jupyter.cpuUsage.toFixed(2)),
+              memUsageGb: Number(jupyter.memUsageGb.toFixed(2)),
               gpus: jupyter.gpus,
               users: Array.from(jupyter.users)
             },
@@ -660,7 +691,7 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           podEgress: {},
           vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
           podErrors: {},
-          jupyter: { sessions: 0, cpuLimit: 0, memLimitGb: 0, gpus: 0, users: [] },
+          jupyter: { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: [] },
           source: 'none'
         };
       }
@@ -677,6 +708,8 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
         sessions: d.jupyter?.sessions || 0,
         cpuLimit: d.jupyter?.cpuLimit || 0,
         memLimitGb: d.jupyter?.memLimitGb || 0,
+        cpuUsage: d.jupyter?.cpuUsage || 0,
+        memUsageGb: d.jupyter?.memUsageGb || 0,
         gpus: d.jupyter?.gpus || 0,
         usersCount: (d.jupyter?.users || []).length
       }))
@@ -944,6 +977,8 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           sessions: 0,
           cpuLimit: 0,
           memLimitGb: 0,
+          cpuUsage: 0,
+          memUsageGb: 0,
           gpus: 0,
           usersCount: 0
         };

@@ -159,11 +159,11 @@ async function getWorkflowPeakMetrics(namespace, workflowName, startTime, finish
   const targetName = extractPodSearchPattern(rawTarget, username);
   const podRegex = `.*${targetName}.*`;
 
-  const memoryPeakQuery = `max_over_time(sum(container_memory_working_set_bytes{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""})[${durationStr}:15s])`;
-  const memoryCurrentQuery = `sum(container_memory_working_set_bytes{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""})`;
+  const memoryPeakQuery = `max_over_time(sum(container_memory_working_set_bytes{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""})[${durationStr}:15s]) or max_over_time(sum(container_memory_working_set_bytes{name=~".*_${targetName}.*", name!~".*k8s_POD_.*"})[${durationStr}:15s])`;
+  const memoryCurrentQuery = `sum(container_memory_working_set_bytes{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""}) or sum(container_memory_working_set_bytes{name=~".*_${targetName}.*", name!~".*k8s_POD_.*"})`;
 
-  const cpuPeakQuery = `max_over_time(sum(rate(container_cpu_usage_seconds_total{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""}[1m]))[${durationStr}:15s])`;
-  const cpuCurrentQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""}[1m]))`;
+  const cpuPeakQuery = `max_over_time(sum(rate(container_cpu_usage_seconds_total{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""}[1m]))[${durationStr}:15s]) or max_over_time(sum(rate(container_cpu_usage_seconds_total{name=~".*_${targetName}.*", name!~".*k8s_POD_.*"}[1m]))[${durationStr}:15s])`;
+  const cpuCurrentQuery = `sum(rate(container_cpu_usage_seconds_total{namespace="${namespace}", pod=~"${podRegex}", container!="POD", container!=""}[1m])) or sum(rate(container_cpu_usage_seconds_total{name=~".*_${targetName}.*", name!~".*k8s_POD_.*"}[1m]))`;
 
   const cpuRequestQuery = `sum(kube_pod_container_resource_requests{namespace="${namespace}", pod=~"${podRegex}", resource="cpu"})`;
   const cpuLimitQuery = `sum(kube_pod_container_resource_limits{namespace="${namespace}", pod=~"${podRegex}", resource="cpu"})`;

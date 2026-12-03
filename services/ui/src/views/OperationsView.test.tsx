@@ -274,3 +274,61 @@ test("renders JupyterLab user sessions section with active worker pods", async (
   expect(screen.getByText(/vlab-notebook:v1.2/i)).toBeInTheDocument();
   expect(screen.getAllByText(/1 GPU/i).length).toBeGreaterThan(0);
 });
+
+test("renders JupyterLab 30-Day historical trend chart with CPU and RAM toggles", async () => {
+  vi.spyOn(api, "getOperationsTelemetry").mockResolvedValue({
+    summary: {
+      totalPods: 1,
+      runningPods: 1,
+      totalRestarts: 0,
+      totalErrors: 0,
+      vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
+      cpuUsageCores: 0.45,
+      memoryUsageBytes: 2147483648
+    },
+    items: [],
+    trends: {
+      dailyHistory: [],
+      jupyterSessions: {
+        points: [
+          {
+            time: "02.12",
+            date: "2026-12-02",
+            timestamp: 1733184000000,
+            sessions: 2,
+            cpuLimit: 6,
+            memLimitGb: 24,
+            cpuUsage: 1.25,
+            memUsageGb: 5.5,
+            gpus: 1,
+            usersCount: 2
+          }
+        ]
+      }
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <OperationsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Operations Dashboard/i });
+
+  expect(screen.getByText(/JupyterLab 30-Day Historical Trend/i)).toBeInTheDocument();
+  const cpuBtn = screen.getByRole("button", { name: /CPU Cores/i });
+  const ramBtn = screen.getByRole("button", { name: /RAM \(GB\)/i });
+  const sessBtn = screen.getByRole("button", { name: /Sessions/i });
+
+  expect(cpuBtn).toBeInTheDocument();
+  expect(ramBtn).toBeInTheDocument();
+  expect(sessBtn).toBeInTheDocument();
+
+  fireEvent.click(cpuBtn);
+  expect(cpuBtn.className).toContain("bg-indigo-600");
+
+  fireEvent.click(ramBtn);
+  expect(ramBtn.className).toContain("bg-indigo-600");
+});

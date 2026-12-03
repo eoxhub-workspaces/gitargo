@@ -47,6 +47,8 @@ export interface KubespawnerOverride {
   extra_resource_limits?: Record<string, string>;
   extra_resource_requests?: Record<string, string>;
   node_selector?: Record<string, string>;
+  node_affinity_required?: any[];
+  affinity?: any;
   tolerations?: any[];
   allowed_groups?: string[];
 }
@@ -58,6 +60,8 @@ export interface JupyterHubProfile {
   resources?: any;
   tolerations?: any[];
   nodeSelector?: Record<string, string>;
+  node_affinity_required?: any[];
+  affinity?: any;
   allowed_groups?: string[];
 }
 
@@ -207,6 +211,8 @@ export interface OperationsTelemetryResponse {
         sessions: number;
         cpuLimit: number;
         memLimitGb: number;
+        cpuUsage?: number;
+        memUsageGb?: number;
         gpus: number;
         usersCount: number;
       }>;
