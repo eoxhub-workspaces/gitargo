@@ -23,6 +23,7 @@ const {
   getAppFilename,
   validateAndSanitizeAppYaml
 } = require('./lib/authHelpers');
+const { parseEnvJson } = require('./lib/configHelpers');
 
 const { kc, customObjectsApi, appsV1Api, coreV1Api, networkingV1Api } = createK8sClients();
 
@@ -353,19 +354,6 @@ const DEFAULT_PROFILES = {
   }
 };
 
-// Helper to safely parse JSON strings from environment, stripping trailing commas
-const parseEnvJson = (envVal, defaultVal) => {
-  if (!envVal) return defaultVal;
-  try {
-    // Strip trailing commas from JSON arrays/objects to make it robust against typos
-    const cleanStr = envVal.replace(/,(\s*[\]}])/g, "$1");
-    return JSON.parse(cleanStr);
-  } catch (e) {
-    console.error(`Failed to parse JSON env value, using default:`, e.message);
-    return defaultVal;
-  }
-};
-
 let ARGO_PROFILES = DEFAULT_PROFILES;
 if (process.env.ARGO_PROFILES) {
   ARGO_PROFILES = parseEnvJson(process.env.ARGO_PROFILES, DEFAULT_PROFILES);
@@ -639,15 +627,24 @@ process.on('uncaughtException', (err) => {
 // --- 5. SERVER START ---
 
 const HOST = process.env.HOST || '::';
-const server = app.listen(PORT, HOST, () => {
-  console.log(`Server is running on ${HOST}:${PORT}`);
-});
+let server;
+if (require.main === module) {
+  server = app.listen(PORT, HOST, () => {
+    console.log(`Server is running on ${HOST}:${PORT}`);
+  });
+}
 
 // Handle graceful shutdown
 process.on('SIGTERM', () => {
   console.log('SIGTERM signal received: closing HTTP server');
-  server.close(() => {
-    console.log('HTTP server closed');
+  if (server) {
+    server.close(() => {
+      console.log('HTTP server closed');
+      process.exit(0);
+    });
+  } else {
     process.exit(0);
-  });
+  }
 });
+
+module.exports = { app, parseEnvJson, DEFAULT_PROFILES };
