@@ -645,6 +645,7 @@ sys.exit(ret.returncode)
     const ARGO_SERVICE_ACCOUNT = process.env.ARGO_SERVICE_ACCOUNT;
     const ARGO_TOLERATIONS = process.env.ARGO_TOLERATIONS;
     const ARGO_NODE_SELECTOR = process.env.ARGO_NODE_SELECTOR;
+    const ARGO_AFFINITY = process.env.ARGO_AFFINITY;
     const ARGO_IMAGE_PULL_SECRETS = process.env.ARGO_IMAGE_PULL_SECRETS || process.env.IMAGE_PULL_SECRET;
 
     const cwlCpuLimit = process.env.CWL_CPU_LIMIT || "1000m";
@@ -846,6 +847,14 @@ sys.exit(ret.returncode)
         workflowSpec.nodeSelector = JSON.parse(ARGO_NODE_SELECTOR);
       } catch (e) {
         console.error("Failed to parse ARGO_NODE_SELECTOR for CWL execution:", e);
+      }
+    }
+
+    if (ARGO_AFFINITY) {
+      try {
+        workflowSpec.affinity = JSON.parse(ARGO_AFFINITY);
+      } catch (e) {
+        console.error("Failed to parse ARGO_AFFINITY for CWL execution:", e);
       }
     }
 

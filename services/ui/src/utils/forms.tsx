@@ -1,5 +1,6 @@
 import { FormikProps } from "formik";
 import toast from "react-hot-toast";
+import isEqual from "lodash/isEqual";
 
 /**
  * Report error on screen if any form validation errors occur.
@@ -272,10 +273,41 @@ export function translateKubespawnerOverride(override?: any) {
   if (Object.keys(requests).length > 0) resources.requests = requests;
   if (Object.keys(limits).length > 0) resources.limits = limits;
 
+  let affinity: any = undefined;
+  if (override.affinity && typeof override.affinity === "object") {
+    affinity = JSON.parse(JSON.stringify(override.affinity));
+  }
+
+  if (
+    Array.isArray(override.node_affinity_required) &&
+    override.node_affinity_required.length > 0
+  ) {
+    if (!affinity) affinity = {};
+    if (!affinity.nodeAffinity) affinity.nodeAffinity = {};
+    affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution = {
+      ...(affinity.nodeAffinity
+        .requiredDuringSchedulingIgnoredDuringExecution || {}),
+      nodeSelectorTerms: override.node_affinity_required
+    };
+  } else if (
+    override.node_affinity_required &&
+    typeof override.node_affinity_required === "object" &&
+    Array.isArray(override.node_affinity_required.nodeSelectorTerms)
+  ) {
+    if (!affinity) affinity = {};
+    if (!affinity.nodeAffinity) affinity.nodeAffinity = {};
+    affinity.nodeAffinity.requiredDuringSchedulingIgnoredDuringExecution = {
+      ...(affinity.nodeAffinity
+        .requiredDuringSchedulingIgnoredDuringExecution || {}),
+      nodeSelectorTerms: override.node_affinity_required.nodeSelectorTerms
+    };
+  }
+
   return {
     resources,
     tolerations: override.tolerations || [],
-    nodeSelector: override.node_selector || {}
+    nodeSelector: override.node_selector || override.nodeSelector || {},
+    ...(affinity && Object.keys(affinity).length > 0 ? { affinity } : {})
   };
 }
 
@@ -363,6 +395,54 @@ export function parseMemoryToBytes(val: string | number | undefined): number {
   }
 }
 
+export function isAffinityEqual(a: any, b: any): boolean {
+  const aEmpty = !a || (typeof a === "object" && Object.keys(a).length === 0);
+  const bEmpty = !b || (typeof b === "object" && Object.keys(b).length === 0);
+  if (aEmpty && bEmpty) return true;
+  if (aEmpty !== bEmpty) return false;
+
+  if (isEqual(a, b)) return true;
+
+  const aTerms =
+    a?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution
+      ?.nodeSelectorTerms;
+  const bTerms =
+    b?.nodeAffinity?.requiredDuringSchedulingIgnoredDuringExecution
+      ?.nodeSelectorTerms;
+
+  if (Array.isArray(aTerms) && Array.isArray(bTerms)) {
+    if (aTerms.length !== bTerms.length) return false;
+    const match = aTerms.every((aTerm) => {
+      return bTerms.some((bTerm) => {
+        const aExprs = aTerm?.matchExpressions || [];
+        const bExprs = bTerm?.matchExpressions || [];
+        if (aExprs.length !== bExprs.length) return false;
+        return aExprs.every((aExp: any) =>
+          bExprs.some(
+            (bExp: any) =>
+              aExp.key === bExp.key &&
+              aExp.operator === bExp.operator &&
+              isEqual(
+                [...(aExp.values || [])].sort(),
+                [...(bExp.values || [])].sort()
+              )
+          )
+        );
+      });
+    });
+
+    if (match) {
+      const aRest = { ...a };
+      const bRest = { ...b };
+      delete aRest.nodeAffinity;
+      delete bRest.nodeAffinity;
+      return isEqual(aRest, bRest);
+    }
+  }
+
+  return false;
+}
+
 export function matchProfileForTemplate(
   template: any,
   configProfiles: Record<string, any>
@@ -430,6 +510,12 @@ export function matchProfileForTemplate(
       Object.keys(currentNs).length === nsKeys.length &&
       nsKeys.every((k) => currentNs[k] === transNs[k]);
 
+    // Affinity match check
+    const affinityMatch = isAffinityEqual(
+      translated.affinity,
+      template.affinity
+    );
+
     if (
       cpuReqMatch &&
       cpuLimMatch &&
@@ -437,7 +523,8 @@ export function matchProfileForTemplate(
       memLimMatch &&
       gpuMatch &&
       tolsMatch &&
-      nsMatch
+      nsMatch &&
+      affinityMatch
     ) {
       return key;
     }

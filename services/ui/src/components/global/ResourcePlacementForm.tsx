@@ -74,7 +74,8 @@ export const ResourcePlacementForm: React.FC<ResourcePlacementFormProps> = ({
 
           <div className="mt-3 p-3 bg-yellow-50 border border-yellow-200 rounded-lg text-xs text-yellow-800 space-y-2">
             <p className="font-semibold leading-relaxed">
-              ⚠️ Current Workspace Identifier "{state.workspaceIdentifier}" does not match the recommended default "{defaultWorkspace}".
+              ⚠️ Current Workspace Identifier "{state.workspaceIdentifier}" does
+              not match the recommended default "{defaultWorkspace}".
             </p>
             <button
               type="button"
@@ -154,9 +155,10 @@ export const ResourcePlacementForm: React.FC<ResourcePlacementFormProps> = ({
                         ⚠️ No matching profile found for step "{templateName}".
                       </p>
                       <p className="text-[11px] text-amber-700">
-                        Custom resource limits, requests, tolerations, or node
-                        selectors are configured in the YAML. Select a profile
-                        above if you wish to apply standard profile parameters.
+                        Custom resource limits, requests, tolerations, node
+                        selectors, or affinity rules are configured in the YAML.
+                        Select a profile above if you wish to apply standard
+                        profile parameters.
                       </p>
                     </div>
                   )}
