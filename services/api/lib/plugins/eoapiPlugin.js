@@ -124,17 +124,17 @@ const eoapiPlugin = {
 
     // 2. TiTiler (eoapi-titiler) Raster Tile & Layer Usage
     try {
-      const titilerQuery = `sum by (layer) (count_over_time({namespace="${targetNamespace}", pod=~".*(titiler|raster).*"} | regexp "(?:/raster|/titiler)?/(?:cog|tiles|mosaicjson|collections)/(?P<layer>[a-zA-Z0-9_.-]+)" [${windowSec}s]))`;
+      const titilerQuery = `sum by (layer) (count_over_time({namespace="${targetNamespace}", pod=~".*(titiler|raster).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?:/raster|/titiler)?/collections/(?P<layer>[a-zA-Z0-9_.-]+)" | layer != "tiles" | layer != "items" | layer != "collections" [${windowSec}s])) or sum by (layer) (count_over_time({namespace="${targetNamespace}", pod=~".*(titiler|raster).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?:/raster|/titiler)?/(?:cog|searches)/(?P<layer>[a-zA-Z0-9_.-]+)" [${windowSec}s]))`;
       const titilerData = await queryLokiInstant(titilerQuery, endMs, LOKI_TIMEOUT).catch(() => null);
       for (const item of parseInstantResult(titilerData)) {
-        const layer = item.metric.layer;
-        if (!layer || layer === 'unknown') continue;
+        let layer = item.metric.layer;
+        if (!layer || layer === 'unknown' || layer === 'tiles' || layer === 'items' || layer === 'collections') continue;
         records.push({
           timestamp: targetMs,
           timestamp_iso: timestampIso,
           namespace: targetNamespace,
           app_type: 'eoapi-titiler',
-          endpoint: `/tiles/${layer}`,
+          endpoint: `/collections/${layer}`,
           method: 'GET',
           status_code: 200,
           request_count: item.count,
@@ -150,11 +150,11 @@ const eoapiPlugin = {
 
     // 3. TiPg (eoapi-tipg) Vector Layer Usage
     try {
-      const tipgQuery = `sum by (collection) (count_over_time({namespace="${targetNamespace}", pod=~".*(tipg|vector).*"} | regexp "(?:/vector|/tipg)?/collections/(?P<collection>[a-zA-Z0-9_.-]+)" [${windowSec}s]))`;
+      const tipgQuery = `sum by (collection) (count_over_time({namespace="${targetNamespace}", pod=~".*(tipg|vector).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?:/vector|/tipg)?/collections/(?P<collection>[a-zA-Z0-9_.-]+)" | collection != "collections" | collection != "items" | collection != "conformance" [${windowSec}s]))`;
       const tipgData = await queryLokiInstant(tipgQuery, endMs, LOKI_TIMEOUT).catch(() => null);
       for (const item of parseInstantResult(tipgData)) {
         const collection = item.metric.collection;
-        if (!collection || collection === 'unknown') continue;
+        if (!collection || collection === 'unknown' || collection === 'collections' || collection === 'items' || collection === 'conformance') continue;
         records.push({
           timestamp: targetMs,
           timestamp_iso: timestampIso,
@@ -184,6 +184,7 @@ const stac24hBuckets = new Map();
 const stac24hTotals = new Map();
 const FIVE_MIN_MS = 5 * 60 * 1000;
 const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+const STAC_CACHE_TTL_MS = 90000; // 90 seconds TTL
 
 /**
  * Clears the in-memory STAC stats cache (used during clear historic telemetry).
@@ -865,8 +866,207 @@ async function getStacAccessStats(namespace, timeRange = '24h') {
   }
 }
 
+const titilerStatsCache = new Map();
+const tipgStatsCache = new Map();
+
+/**
+ * Extracts 24h access stats and timeseries for TiTiler raster rendering.
+ */
+async function getTitilerAccessStats(namespace, timeRange = '24h') {
+  const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const now = Date.now();
+  const cacheKey = `${targetNamespace}:${timeRange}`;
+  const cached = titilerStatsCache.get(cacheKey);
+
+  if (cached && (now - cached.timestamp < STAC_CACHE_TTL_MS)) {
+    return cached.data;
+  }
+
+  const LOKI_TIMEOUT = 4000;
+  const startMs = now - TWENTY_FOUR_HOURS_MS;
+  const endMs = now;
+  const baseStream = `{namespace="${targetNamespace}", pod=~".*(titiler|raster).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER}`;
+
+  try {
+    const totalQuery = `sum(count_over_time(${baseStream} [24h]))`;
+    const layersQuery = `topk(10, sum by (layer) (count_over_time(${baseStream} | regexp "(?:/raster|/titiler)?/collections/(?P<layer>[a-zA-Z0-9_.-]+)" | layer != "tiles" | layer != "items" | layer != "collections" [24h]))) or topk(10, sum by (layer) (count_over_time(${baseStream} | regexp "(?:/raster|/titiler)?/(?:cog|searches)/(?P<layer>[a-zA-Z0-9_.-]+)" [24h])))`;
+    const timeseriesQuery = `sum(count_over_time(${baseStream} [1h]))`;
+
+    const [totalRes, layersRes, tsRes] = await Promise.all([
+      queryLokiInstant(totalQuery, now, LOKI_TIMEOUT).catch(() => null),
+      queryLokiInstant(layersQuery, now, LOKI_TIMEOUT).catch(() => null),
+      queryLokiRange(timeseriesQuery, startMs, endMs, '1h', LOKI_TIMEOUT).catch(() => null)
+    ]);
+
+    const totalRenders = parseInt(totalRes?.result?.[0]?.value?.[1] || '0', 10);
+
+    const topLayers = [];
+    if (layersRes?.result && Array.isArray(layersRes.result)) {
+      for (const r of layersRes.result) {
+        const layer = r.metric?.layer;
+        const count = parseInt(r.value?.[1] || '0', 10);
+        if (layer && count > 0 && layer !== 'tiles' && layer !== 'items') {
+          topLayers.push({ layer, count });
+        }
+      }
+      topLayers.sort((a, b) => b.count - a.count);
+    }
+
+    const tsMap = {};
+    if (tsRes?.result && Array.isArray(tsRes.result)) {
+      for (const stream of tsRes.result) {
+        if (Array.isArray(stream.values)) {
+          for (const [secTs, countStr] of stream.values) {
+            const ts = Math.floor(Number(secTs)) * 1000;
+            tsMap[ts] = (tsMap[ts] || 0) + (parseInt(countStr, 10) || 0);
+          }
+        }
+      }
+    }
+
+    const timeseries = [];
+    for (let i = 23; i >= 0; i--) {
+      const hourTs = Math.floor((now - i * 3600 * 1000) / (3600 * 1000)) * (3600 * 1000);
+      const d = new Date(hourTs);
+      const label = `${String(d.getHours()).padStart(2, '0')}:00`;
+      let val = tsMap[hourTs] || 0;
+      if (!val) {
+        for (const [k, v] of Object.entries(tsMap)) {
+          if (Math.abs(Number(k) - hourTs) < 1800 * 1000) { val = v; break; }
+        }
+      }
+      timeseries.push({
+        time: label,
+        timestamp: hourTs,
+        renders: val
+      });
+    }
+
+    const result = {
+      overview: {
+        totalRenders,
+        avgReqPerMin: Number((totalRenders / 1440).toFixed(2)),
+        activeLayers: topLayers.length
+      },
+      timeseries,
+      topLayers
+    };
+
+    titilerStatsCache.set(cacheKey, { data: result, timestamp: now });
+    return result;
+  } catch (err) {
+    console.warn('[TITILER-STATS] Failed to fetch 24h stats:', err.message);
+    return {
+      overview: { totalRenders: 0, avgReqPerMin: 0, activeLayers: 0 },
+      timeseries: [],
+      topLayers: []
+    };
+  }
+}
+
+/**
+ * Extracts 24h access stats and timeseries for TiPg vector queries.
+ */
+async function getTipgAccessStats(namespace, timeRange = '24h') {
+  const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const now = Date.now();
+  const cacheKey = `${targetNamespace}:${timeRange}`;
+  const cached = tipgStatsCache.get(cacheKey);
+
+  if (cached && (now - cached.timestamp < STAC_CACHE_TTL_MS)) {
+    return cached.data;
+  }
+
+  const LOKI_TIMEOUT = 4000;
+  const startMs = now - TWENTY_FOUR_HOURS_MS;
+  const endMs = now;
+  const baseStream = `{namespace="${targetNamespace}", pod=~".*(tipg|vector).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER}`;
+
+  try {
+    const totalQuery = `sum(count_over_time(${baseStream} [24h]))`;
+    const collsQuery = `topk(10, sum by (collection) (count_over_time(${baseStream} | regexp "(?:/vector|/tipg)?/collections/(?P<collection>[a-zA-Z0-9_.-]+)" | collection != "collections" | collection != "items" | collection != "conformance" [24h])))`;
+    const timeseriesQuery = `sum(count_over_time(${baseStream} [1h]))`;
+
+    const [totalRes, collsRes, tsRes] = await Promise.all([
+      queryLokiInstant(totalQuery, now, LOKI_TIMEOUT).catch(() => null),
+      queryLokiInstant(collsQuery, now, LOKI_TIMEOUT).catch(() => null),
+      queryLokiRange(timeseriesQuery, startMs, endMs, '1h', LOKI_TIMEOUT).catch(() => null)
+    ]);
+
+    const totalQueries = parseInt(totalRes?.result?.[0]?.value?.[1] || '0', 10);
+
+    const topCollections = [];
+    if (collsRes?.result && Array.isArray(collsRes.result)) {
+      for (const r of collsRes.result) {
+        const collection = r.metric?.collection;
+        const count = parseInt(r.value?.[1] || '0', 10);
+        if (collection && count > 0 && collection !== 'collections' && collection !== 'items') {
+          topCollections.push({ collection, count });
+        }
+      }
+      topCollections.sort((a, b) => b.count - a.count);
+    }
+
+    const tsMap = {};
+    if (tsRes?.result && Array.isArray(tsRes.result)) {
+      for (const stream of tsRes.result) {
+        if (Array.isArray(stream.values)) {
+          for (const [secTs, countStr] of stream.values) {
+            const ts = Math.floor(Number(secTs)) * 1000;
+            tsMap[ts] = (tsMap[ts] || 0) + (parseInt(countStr, 10) || 0);
+          }
+        }
+      }
+    }
+
+    const timeseries = [];
+    for (let i = 23; i >= 0; i--) {
+      const hourTs = Math.floor((now - i * 3600 * 1000) / (3600 * 1000)) * (3600 * 1000);
+      const d = new Date(hourTs);
+      const label = `${String(d.getHours()).padStart(2, '0')}:00`;
+      let val = tsMap[hourTs] || 0;
+      if (!val) {
+        for (const [k, v] of Object.entries(tsMap)) {
+          if (Math.abs(Number(k) - hourTs) < 1800 * 1000) { val = v; break; }
+        }
+      }
+      timeseries.push({
+        time: label,
+        timestamp: hourTs,
+        queries: val
+      });
+    }
+
+    const result = {
+      overview: {
+        totalQueries,
+        avgReqPerMin: Number((totalQueries / 1440).toFixed(2)),
+        activeCollections: topCollections.length
+      },
+      timeseries,
+      topCollections
+    };
+
+    tipgStatsCache.set(cacheKey, { data: result, timestamp: now });
+    return result;
+  } catch (err) {
+    console.warn('[TIPG-STATS] Failed to fetch 24h stats:', err.message);
+    return {
+      overview: { totalQueries: 0, avgReqPerMin: 0, activeCollections: 0 },
+      timeseries: [],
+      topCollections: []
+    };
+  }
+}
+
 eoapiPlugin.getStacAccessStats = getStacAccessStats;
-eoapiPlugin.clearStacStatsCache = clearStacStatsCache;
+eoapiPlugin.getTitilerAccessStats = getTitilerAccessStats;
+eoapiPlugin.getTipgAccessStats = getTipgAccessStats;
+eoapiPlugin.clearStacStatsCache = () => {
+  clearStacStatsCache();
+  titilerStatsCache.clear();
+  tipgStatsCache.clear();
+};
 eoapiPlugin.syncStac24hDelta = syncStac24hDelta;
 eoapiPlugin.initStac24hCache = initStac24hCache;
 

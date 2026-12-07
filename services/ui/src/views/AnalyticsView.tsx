@@ -96,7 +96,11 @@ export const AnalyticsView: React.FC = () => {
 
   // STAC 30-Day Evolution Modal State
   const [stacMutationsModalOpen, setStacMutationsModalOpen] = useState(false);
-  const [trendModalMetric, setTrendModalMetric] = useState<"requests" | "rate" | "clients" | "searches" | null>(null);
+  const [trendModalMetric, setTrendModalMetric] = useState<
+    "requests" | "rate" | "clients" | "searches" |
+    "titiler_renders" | "titiler_rate" | "titiler_layers" |
+    "tipg_queries" | "tipg_rate" | "tipg_collections" | null
+  >(null);
 
   // Matomo Chart Mode State
   const [matomoChartMode, setMatomoChartMode] = useState<"visits" | "pageviews" | "events">("visits");
@@ -104,20 +108,23 @@ export const AnalyticsView: React.FC = () => {
   // Collapsible state for eoAPI suite
   const [eoapiCollapsed, setEoapiCollapsed] = useState(false);
 
-  // STAC Time Range State (24h vs 30d)
+  // Time Range States (24h vs 30d) for individual services
   const [stacTimeRange, setStacTimeRange] = useState<"24h" | "30d">("24h");
+  const [titilerTimeRange, setTitilerTimeRange] = useState<"24h" | "30d">("24h");
+  const [tipgTimeRange, setTipgTimeRange] = useState<"24h" | "30d">("24h");
   const [rangeLoading, setRangeLoading] = useState(false);
 
   const fetchData = useCallback(async (range = stacTimeRange) => {
     try {
-      const res = await getAnalyticsTelemetry(undefined, range);
+      const effectiveRange = (range === "30d" || titilerTimeRange === "30d" || tipgTimeRange === "30d") ? "30d" : "24h";
+      const res = await getAnalyticsTelemetry(undefined, effectiveRange);
       setData(res);
     } catch (err: any) {
       toast.error(err.message || "Failed to load analytics telemetry");
     } finally {
       setLoading(false);
     }
-  }, [stacTimeRange]);
+  }, [stacTimeRange, titilerTimeRange, tipgTimeRange]);
 
   useEffect(() => {
     fetchData(stacTimeRange);
@@ -130,6 +137,28 @@ export const AnalyticsView: React.FC = () => {
   const handleStacRangeChange = async (newRange: "24h" | "30d") => {
     if (newRange === stacTimeRange) return;
     setStacTimeRange(newRange);
+    setRangeLoading(true);
+    try {
+      await fetchData(newRange);
+    } finally {
+      setRangeLoading(false);
+    }
+  };
+
+  const handleTitilerRangeChange = async (newRange: "24h" | "30d") => {
+    if (newRange === titilerTimeRange) return;
+    setTitilerTimeRange(newRange);
+    setRangeLoading(true);
+    try {
+      await fetchData(newRange);
+    } finally {
+      setRangeLoading(false);
+    }
+  };
+
+  const handleTipgRangeChange = async (newRange: "24h" | "30d") => {
+    if (newRange === tipgTimeRange) return;
+    setTipgTimeRange(newRange);
     setRangeLoading(true);
     try {
       await fetchData(newRange);
@@ -321,40 +350,66 @@ export const AnalyticsView: React.FC = () => {
   const stacErrors = stacAnalytics?.errors || [];
 
   // --- TiTiler (eoapi-titiler) Analytics ---
+  const titilerAnalytics = data?.trends?.titilerAnalytics;
   const titilerItems = items.filter((i) => i.app_type === "eoapi-titiler");
-  const isTitilerActive = isTitilerDeployed || titilerItems.some((i) => (i.request_count || 0) > 0);
+  const isTitilerActive = isTitilerDeployed || (titilerAnalytics?.overview?.totalRenders || 0) > 0 || titilerItems.some((i) => (i.request_count || 0) > 0);
   const titilerLayerCounts: Record<string, number> = {};
   let titilerRenders = 0;
 
   for (const i of titilerItems) {
     const count = i.request_count || 0;
-    const layer = i.event_name || i.endpoint.replace("/tiles/", "");
-    titilerLayerCounts[layer] = (titilerLayerCounts[layer] || 0) + count;
+    const layer = i.event_name || i.endpoint.replace("/collections/", "").replace("/tiles/", "");
+    if (layer && layer !== "tiles" && layer !== "items" && layer !== "collections") {
+      titilerLayerCounts[layer] = (titilerLayerCounts[layer] || 0) + count;
+    }
     titilerRenders += count;
   }
 
-  const topTitilerLayers = Object.entries(titilerLayerCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([layer, count]) => ({ layer, count }));
+  const activeTitilerLayers = (titilerAnalytics?.topLayers && titilerAnalytics.topLayers.length > 0)
+    ? titilerAnalytics.topLayers
+    : Object.entries(titilerLayerCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([layer, count]) => ({ layer, count }));
+  const topTitilerLayers = activeTitilerLayers;
+
+  const titilerOverview = titilerAnalytics?.overview || {
+    totalRenders: titilerRenders,
+    avgReqPerMin: Number((titilerRenders / (titilerTimeRange === "30d" ? 43200 : 1440)).toFixed(2)),
+    activeLayers: topTitilerLayers.length
+  };
+  const titilerTimeseries = titilerAnalytics?.timeseries || [];
 
   // --- TiPg (eoapi-tipg) Analytics ---
+  const tipgAnalytics = data?.trends?.tipgAnalytics;
   const tipgItems = items.filter((i) => i.app_type === "eoapi-tipg");
-  const isTipgActive = isTipgDeployed || tipgItems.some((i) => (i.request_count || 0) > 0);
+  const isTipgActive = isTipgDeployed || (tipgAnalytics?.overview?.totalQueries || 0) > 0 || tipgItems.some((i) => (i.request_count || 0) > 0);
   const tipgCollectionCounts: Record<string, number> = {};
   let tipgFeatureQueries = 0;
 
   for (const i of tipgItems) {
     const count = i.request_count || 0;
     const col = i.event_name || i.endpoint.replace("/collections/", "");
-    tipgCollectionCounts[col] = (tipgCollectionCounts[col] || 0) + count;
+    if (col && col !== "collections" && col !== "items" && col !== "conformance") {
+      tipgCollectionCounts[col] = (tipgCollectionCounts[col] || 0) + count;
+    }
     tipgFeatureQueries += count;
   }
 
-  const topTipgCollections = Object.entries(tipgCollectionCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([collection, count]) => ({ collection, count }));
+  const activeTipgColls = (tipgAnalytics?.topCollections && tipgAnalytics.topCollections.length > 0)
+    ? tipgAnalytics.topCollections
+    : Object.entries(tipgCollectionCounts)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([collection, count]) => ({ collection, count }));
+  const topTipgCollections = activeTipgColls;
+
+  const tipgOverview = tipgAnalytics?.overview || {
+    totalQueries: tipgFeatureQueries,
+    avgReqPerMin: Number((tipgFeatureQueries / (tipgTimeRange === "30d" ? 43200 : 1440)).toFixed(2)),
+    activeCollections: topTipgCollections.length
+  };
+  const tipgTimeseries = tipgAnalytics?.timeseries || [];
 
   // --- Workspace UI S3 File Browser Analytics ---
   const fileBrowserItems = items.filter((i) => i.app_type === "workspace-ui");
@@ -999,7 +1054,7 @@ export const AnalyticsView: React.FC = () => {
                 <h3 className="text-sm font-bold text-gray-900">Dynamic Raster Tile Engine (eoapi-titiler)</h3>
               </div>
               {isTitilerActive && (
-                <span className="text-xs font-mono text-gray-500">{titilerRenders.toLocaleString()} tile renders</span>
+                <span className="text-xs font-mono text-gray-500">{titilerOverview.totalRenders.toLocaleString()} tile renders</span>
               )}
             </div>
 
@@ -1027,17 +1082,136 @@ export const AnalyticsView: React.FC = () => {
                 </span>
               </div>
             ) : (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Total Tile Renders</span>
-                    <p className="text-xl font-bold text-gray-900 mt-1">{titilerRenders.toLocaleString()}</p>
+              <div className="space-y-3">
+                {/* 1. Interactive KPI Cards (Click to view 30d trend) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div
+                    onClick={() => setTrendModalMetric("titiler_renders")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Tile Renders</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-[#00a3e0] mt-1">{titilerOverview.totalRenders.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{titilerTimeRange} total renders</p>
                   </div>
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Top Rendered Layer</span>
-                    <p className="text-base font-bold text-cyan-800 mt-1 truncate">
-                      {topTitilerLayers[0]?.layer || "None"}
-                    </p>
+
+                  <div
+                    onClick={() => setTrendModalMetric("titiler_rate")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Renders / Min</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-cyan-700 mt-1">{titilerOverview.avgReqPerMin.toFixed(2)}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
+                  </div>
+
+                  <div
+                    onClick={() => setTrendModalMetric("titiler_layers")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Active Layers</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-indigo-700 mt-1">{titilerOverview.activeLayers.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Rendered raster layers</p>
+                  </div>
+                </div>
+
+                {/* 2. Chart with 24h / 30d toggle & Top Layers */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="lg:col-span-2 bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Tile Renders over Time</h4>
+                        <p className="text-[11px] text-gray-400">Dynamic map tile requests</p>
+                      </div>
+                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleTitilerRangeChange("24h")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            titilerTimeRange === "24h"
+                              ? "bg-[#00a3e0] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          24h
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleTitilerRangeChange("30d")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            titilerTimeRange === "30d"
+                              ? "bg-[#00a3e0] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          30d
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="h-52 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={titilerTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                          <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                          <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                          <Tooltip />
+                          <Bar dataKey="renders" name="Tile Renders" fill="#00a3e0" radius={[3, 3, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* Top Layers */}
+                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Rendered Layers</h4>
+                      <span className="text-[11px] text-gray-400">{activeTitilerLayers.length} layers</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-52 overflow-y-auto">
+                      {activeTitilerLayers.length > 0 ? (
+                        <table className="min-w-full text-xs">
+                          <tbody className="divide-y divide-gray-100">
+                            {activeTitilerLayers.map((l, idx) => {
+                              const maxVal = activeTitilerLayers[0]?.count || 1;
+                              const pct = Math.round((l.count / maxVal) * 100);
+                              return (
+                                <tr key={idx} className="hover:bg-gray-50">
+                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={l.layer}>
+                                    {l.layer}
+                                  </td>
+                                  <td className="py-1.5 pl-2 text-right">
+                                    <div className="flex items-center justify-end space-x-2">
+                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                        <div className="bg-cyan-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                                      </div>
+                                      <span className="font-bold text-gray-700 min-w-[28px]">{l.count.toLocaleString()}</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 py-6 text-center">No raster layers rendered in this period</p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1052,7 +1226,7 @@ export const AnalyticsView: React.FC = () => {
                 <h3 className="text-sm font-bold text-gray-900">OGC Vector Features Engine (eoapi-tipg)</h3>
               </div>
               {isTipgActive && (
-                <span className="text-xs font-mono text-gray-500">{tipgFeatureQueries.toLocaleString()} feature queries</span>
+                <span className="text-xs font-mono text-gray-500">{tipgOverview.totalQueries.toLocaleString()} feature queries</span>
               )}
             </div>
 
@@ -1080,17 +1254,136 @@ export const AnalyticsView: React.FC = () => {
                 </span>
               </div>
             ) : (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Feature Query Volume</span>
-                    <p className="text-xl font-bold text-gray-900 mt-1">{tipgFeatureQueries.toLocaleString()}</p>
+              <div className="space-y-3">
+                {/* 1. Interactive KPI Cards (Click to view 30d trend) */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div
+                    onClick={() => setTrendModalMetric("tipg_queries")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Feature Queries</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-[#10b981] mt-1">{tipgOverview.totalQueries.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{tipgTimeRange} total queries</p>
                   </div>
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Top Vector Collection</span>
-                    <p className="text-base font-bold text-emerald-800 mt-1 truncate">
-                      {topTipgCollections[0]?.collection || "None"}
-                    </p>
+
+                  <div
+                    onClick={() => setTrendModalMetric("tipg_rate")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Queries / Min</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-emerald-700 mt-1">{tipgOverview.avgReqPerMin.toFixed(2)}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
+                  </div>
+
+                  <div
+                    onClick={() => setTrendModalMetric("tipg_collections")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Active Collections</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-teal-700 mt-1">{tipgOverview.activeCollections.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Queried vector collections</p>
+                  </div>
+                </div>
+
+                {/* 2. Chart with 24h / 30d toggle & Top Vector Collections */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="lg:col-span-2 bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <div>
+                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Vector Feature Queries over Time</h4>
+                        <p className="text-[11px] text-gray-400">OGC feature query volume</p>
+                      </div>
+                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleTipgRangeChange("24h")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            tipgTimeRange === "24h"
+                              ? "bg-[#10b981] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          24h
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleTipgRangeChange("30d")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            tipgTimeRange === "30d"
+                              ? "bg-[#10b981] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          }`}
+                        >
+                          30d
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="h-52 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={tipgTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                          <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                          <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                          <Tooltip />
+                          <Bar dataKey="queries" name="Feature Queries" fill="#10b981" radius={[3, 3, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+
+                  {/* Top Vector Collections */}
+                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Vector Collections</h4>
+                      <span className="text-[11px] text-gray-400">{activeTipgColls.length} collections</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-52 overflow-y-auto">
+                      {activeTipgColls.length > 0 ? (
+                        <table className="min-w-full text-xs">
+                          <tbody className="divide-y divide-gray-100">
+                            {activeTipgColls.map((c, idx) => {
+                              const maxVal = activeTipgColls[0]?.count || 1;
+                              const pct = Math.round((c.count / maxVal) * 100);
+                              return (
+                                <tr key={idx} className="hover:bg-gray-50">
+                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
+                                    {c.collection}
+                                  </td>
+                                  <td className="py-1.5 pl-2 text-right">
+                                    <div className="flex items-center justify-end space-x-2">
+                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                        <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                                      </div>
+                                      <span className="font-bold text-gray-700 min-w-[28px]">{c.count.toLocaleString()}</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 py-6 text-center">No vector queries in this period</p>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1660,13 +1953,20 @@ export const AnalyticsView: React.FC = () => {
         </Modal>
       )}
 
-      {/* --- MODAL: STAC 30-DAY HISTORICAL TREND FOR KPI CARDS --- */}
+      {/* --- MODAL: 30-DAY HISTORICAL TREND FOR KPI CARDS --- */}
       {trendModalMetric && (
         <Modal
           title={`30-Day Evolution: ${
             trendModalMetric === "requests" ? "Total Requests" :
             trendModalMetric === "rate" ? "Avg Requests / Min" :
-            trendModalMetric === "clients" ? "Unique Clients" : "Catalog Searches"
+            trendModalMetric === "clients" ? "Unique Clients" :
+            trendModalMetric === "searches" ? "Catalog Searches" :
+            trendModalMetric === "titiler_renders" ? "Dynamic Tile Renders" :
+            trendModalMetric === "titiler_rate" ? "Avg Tile Renders / Min" :
+            trendModalMetric === "titiler_layers" ? "Active Rendered Layers" :
+            trendModalMetric === "tipg_queries" ? "Vector Feature Queries" :
+            trendModalMetric === "tipg_rate" ? "Avg Vector Queries / Min" :
+            "Active Vector Collections"
           }`}
           onHide={() => setTrendModalMetric(null)}
         >
@@ -1678,7 +1978,13 @@ export const AnalyticsView: React.FC = () => {
                   Daily trends across partitioned Parquet archives stored in S3.
                 </p>
               </div>
-              <span className="text-xs font-mono font-bold text-[#004170] bg-blue-50 px-2.5 py-1 rounded border border-blue-200">
+              <span className={`text-xs font-mono font-bold px-2.5 py-1 rounded border ${
+                trendModalMetric.startsWith("titiler")
+                  ? "bg-cyan-50 text-cyan-800 border-cyan-200"
+                  : trendModalMetric.startsWith("tipg")
+                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
+                  : "bg-blue-50 text-[#004170] border-blue-200"
+              }`}>
                 30-Day View
               </span>
             </div>
@@ -1695,23 +2001,40 @@ export const AnalyticsView: React.FC = () => {
                         trendModalMetric === "requests" ? stacReqs :
                         trendModalMetric === "rate" ? Number((stacReqs / 1440).toFixed(2)) :
                         trendModalMetric === "clients" ? (d.stac?.collections ? Object.keys(d.stac.collections).length : 0) :
-                        (d.stac?.searches || 0)
+                        trendModalMetric === "searches" ? (d.stac?.searches || 0) :
+                        trendModalMetric === "titiler_renders" ? (d.titiler?.renders || 0) :
+                        trendModalMetric === "titiler_rate" ? Number(((d.titiler?.renders || 0) / 1440).toFixed(2)) :
+                        trendModalMetric === "titiler_layers" ? (d.titiler?.layers ? Object.keys(d.titiler.layers).length : 0) :
+                        trendModalMetric === "tipg_queries" ? (d.tipg?.queries || 0) :
+                        trendModalMetric === "tipg_rate" ? Number(((d.tipg?.queries || 0) / 1440).toFixed(2)) :
+                        (d.tipg?.collections ? Object.keys(d.tipg.collections).length : 0)
                     };
                   })}
                   margin={{ top: 10, right: 20, left: -10, bottom: 5 }}
                 >
                   <CartesianGrid strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                  <YAxis allowDecimals={trendModalMetric === "rate"} tick={{ fontSize: 10 }} width={40} />
+                  <YAxis allowDecimals={trendModalMetric.includes("rate")} tick={{ fontSize: 10 }} width={40} />
                   <Tooltip />
                   <Bar
                     dataKey="val"
                     name={
                       trendModalMetric === "requests" ? "Total Requests" :
                       trendModalMetric === "rate" ? "Avg Req / Min" :
-                      trendModalMetric === "clients" ? "Clients (Est.)" : "Searches"
+                      trendModalMetric === "clients" ? "Clients (Est.)" :
+                      trendModalMetric === "searches" ? "Searches" :
+                      trendModalMetric === "titiler_renders" ? "Tile Renders" :
+                      trendModalMetric === "titiler_rate" ? "Avg Renders / Min" :
+                      trendModalMetric === "titiler_layers" ? "Layers" :
+                      trendModalMetric === "tipg_queries" ? "Feature Queries" :
+                      trendModalMetric === "tipg_rate" ? "Avg Queries / Min" :
+                      "Collections"
                     }
-                    fill="#004170"
+                    fill={
+                      trendModalMetric.startsWith("titiler") ? "#00a3e0" :
+                      trendModalMetric.startsWith("tipg") ? "#10b981" :
+                      "#004170"
+                    }
                     radius={[4, 4, 0, 0]}
                   />
                 </BarChart>

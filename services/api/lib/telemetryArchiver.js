@@ -1520,12 +1520,84 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           return { status: parseInt(code, 10) || 500, method: m, path: pParts.join(' '), requests };
         })
     };
+
+    // 30d TiTiler Analytics
+    let totalTitilerRenders = 0;
+    const allLayersMap = {};
+    for (const d of dayResults) {
+      if (d.titiler) {
+        totalTitilerRenders += (d.titiler.renders || 0);
+        for (const [l, c] of Object.entries(d.titiler.layers || {})) {
+          allLayersMap[l] = (allLayersMap[l] || 0) + c;
+        }
+      }
+    }
+    const topTitilerLayers = Object.entries(allLayersMap)
+      .sort((a, b) => b[1] - a[1])
+      .map(([layer, count]) => ({ layer, count }));
+
+    trends.titilerAnalytics = {
+      overview: {
+        totalRenders: totalTitilerRenders,
+        avgReqPerMin: Number((totalTitilerRenders / 43200).toFixed(2)),
+        activeLayers: topTitilerLayers.length
+      },
+      timeseries: dayResults.map(d => ({
+        time: d.label,
+        timestamp: d.timestamp,
+        renders: d.titiler?.renders || 0
+      })),
+      topLayers: topTitilerLayers
+    };
+
+    // 30d TiPg Analytics
+    let totalTipgQueries = 0;
+    const allTipgCollsMap = {};
+    for (const d of dayResults) {
+      if (d.tipg) {
+        totalTipgQueries += (d.tipg.queries || 0);
+        for (const [col, c] of Object.entries(d.tipg.collections || {})) {
+          allTipgCollsMap[col] = (allTipgCollsMap[col] || 0) + c;
+        }
+      }
+    }
+    const topTipgCollections = Object.entries(allTipgCollsMap)
+      .sort((a, b) => b[1] - a[1])
+      .map(([collection, count]) => ({ collection, count }));
+
+    trends.tipgAnalytics = {
+      overview: {
+        totalQueries: totalTipgQueries,
+        avgReqPerMin: Number((totalTipgQueries / 43200).toFixed(2)),
+        activeCollections: topTipgCollections.length
+      },
+      timeseries: dayResults.map(d => ({
+        time: d.label,
+        timestamp: d.timestamp,
+        queries: d.tipg?.queries || 0
+      })),
+      topCollections: topTipgCollections
+    };
   } else {
     if (typeof eoapiPlugin.getStacAccessStats === 'function') {
       try {
         trends.stacAnalytics = await eoapiPlugin.getStacAccessStats(targetNs, '24h');
       } catch (err) {
         console.warn('[ANALYTICS] Failed to fetch 24h STAC stats from Loki:', err.message);
+      }
+    }
+    if (typeof eoapiPlugin.getTitilerAccessStats === 'function') {
+      try {
+        trends.titilerAnalytics = await eoapiPlugin.getTitilerAccessStats(targetNs, '24h');
+      } catch (err) {
+        console.warn('[ANALYTICS] Failed to fetch 24h TiTiler stats from Loki:', err.message);
+      }
+    }
+    if (typeof eoapiPlugin.getTipgAccessStats === 'function') {
+      try {
+        trends.tipgAnalytics = await eoapiPlugin.getTipgAccessStats(targetNs, '24h');
+      } catch (err) {
+        console.warn('[ANALYTICS] Failed to fetch 24h TiPg stats from Loki:', err.message);
       }
     }
   }

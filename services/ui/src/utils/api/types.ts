@@ -381,6 +381,16 @@ export interface AnalyticsTelemetryResponse {
       topEvents: Array<{ category: string; count: number }>;
     };
     stacAnalytics?: StacAccessStats;
+    titilerAnalytics?: {
+      overview: { totalRenders: number; avgReqPerMin: number; activeLayers: number };
+      timeseries: Array<{ time: string; timestamp: number; renders: number }>;
+      topLayers: Array<{ layer: string; count: number }>;
+    };
+    tipgAnalytics?: {
+      overview: { totalQueries: number; avgReqPerMin: number; activeCollections: number };
+      timeseries: Array<{ time: string; timestamp: number; queries: number }>;
+      topCollections: Array<{ collection: string; count: number }>;
+    };
   };
   coldStorage?: {
     enabled: boolean;
