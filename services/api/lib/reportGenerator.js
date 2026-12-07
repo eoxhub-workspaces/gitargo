@@ -2,6 +2,31 @@
  * Generates an executive Quarterly Operations and Reliability Report in Markdown format.
  * Suitable for direct download, preview, and copy-pasting into Microsoft Word, LibreOffice, or Google Docs.
  */
+const axios = require('axios');
+
+async function generateChartDataUri(chartConfig) {
+  try {
+    const res = await axios.post(
+      'https://quickchart.io/chart',
+      {
+        chart: chartConfig,
+        width: 600,
+        height: 280,
+        backgroundColor: '#ffffff',
+        format: 'png'
+      },
+      {
+        responseType: 'arraybuffer',
+        timeout: 4000
+      }
+    );
+    const base64 = Buffer.from(res.data, 'binary').toString('base64');
+    return `data:image/png;base64,${base64}`;
+  } catch (err) {
+    // Gracefully fallback without charts in offline or timeout environments
+    return null;
+  }
+}
 
 function formatUptimeText(seconds) {
   if (!seconds || seconds <= 0) return '0s';
@@ -26,7 +51,7 @@ function getQuarterName(date = new Date()) {
   return `Q${q} ${d.getUTCFullYear()}`;
 }
 
-function generateQuarterlyReport(data = {}) {
+async function generateQuarterlyReport(data = {}) {
   const {
     namespace = 'default',
     quarter = null,
@@ -104,6 +129,42 @@ function generateQuarterlyReport(data = {}) {
     }
   }
 
+  // Generate Embedded Visual Charts (QuickChart.io base64)
+  const [podStatusChartUri, resourceChartUri] = await Promise.all([
+    generateChartDataUri({
+      type: 'doughnut',
+      data: {
+        labels: ['Running', 'Failing / Crashed', 'Completed / Other'],
+        datasets: [{
+          data: [runningPods, failingPods.length, Math.max(0, totalPods - runningPods - failingPods.length)],
+          backgroundColor: ['#10b981', '#ef4444', '#94a3b8']
+        }]
+      },
+      options: {
+        plugins: {
+          title: { display: true, text: 'Pod Workload Health Distribution' },
+          legend: { position: 'bottom' }
+        }
+      }
+    }),
+    dailyHistory.length > 0 ? generateChartDataUri({
+      type: 'line',
+      data: {
+        labels: dailyHistory.slice(-25).map(d => d.date || d.label),
+        datasets: [
+          { label: 'CPU (Cores)', data: dailyHistory.slice(-25).map(d => Number((d.cpuCores || 0).toFixed(2))), borderColor: '#0284c7', fill: false },
+          { label: 'Memory (GB)', data: dailyHistory.slice(-25).map(d => Number(((d.memoryMb || 0) / 1024).toFixed(2))), borderColor: '#8b5cf6', fill: false }
+        ]
+      },
+      options: {
+        plugins: {
+          title: { display: true, text: 'Historical CPU & Memory Utilization' },
+          legend: { position: 'bottom' }
+        }
+      }
+    }) : Promise.resolve(null)
+  ]);
+
   // Build Markdown content
   let md = '';
   md += `# GitArgo Workspace Operations & Reliability Report\n\n`;
@@ -130,6 +191,9 @@ function generateQuarterlyReport(data = {}) {
   md += `| **Cold Parquet Historical Days** | ${totalArchivedDays} days recorded | 90 days retention | Active Archiver |\n\n`;
 
   md += `## 2. Workload Availability & Pod Status\n\n`;
+  if (podStatusChartUri) {
+    md += `![Pod Health Breakdown](${podStatusChartUri})\n\n`;
+  }
   if (items.length > 0) {
     md += `| Workload / Pod | Container | Status | Probe | Uptime | Restarts | Latency | Image Version |\n`;
     md += `| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n`;
@@ -213,6 +277,9 @@ function generateQuarterlyReport(data = {}) {
   }
 
   md += `## 7. Resource Consumption & Capacity Planning\n\n`;
+  if (resourceChartUri) {
+    md += `![Quarterly Resource Utilization](${resourceChartUri})\n\n`;
+  }
   md += `- **Live CPU Allocation:** ${cpuUsage.toFixed(2)} Cores\n`;
   md += `- **Live RAM Working Set:** ${formatBytesText(memoryUsage)}\n`;
   if (dailyHistory.length > 0) {
@@ -276,7 +343,7 @@ function generateQuarterlyReport(data = {}) {
 /**
  * Generates an executive Quarterly Analytics and Service Usage Report in Markdown format.
  */
-function generateAnalyticsQuarterlyReport(data = {}) {
+async function generateAnalyticsQuarterlyReport(data = {}) {
   const {
     namespace = 'default',
     quarter = null,
@@ -334,6 +401,44 @@ function generateAnalyticsQuarterlyReport(data = {}) {
 
   const totalStacMutations = totalStacCreates + totalStacUpdates + totalStacDeletes;
 
+  // Generate Embedded Visual Charts (QuickChart.io base64)
+  const appKeys = Object.keys(summary.byAppType || {});
+  const [appTrafficChartUri, stacActivityChartUri] = await Promise.all([
+    appKeys.length > 0 ? generateChartDataUri({
+      type: 'doughnut',
+      data: {
+        labels: appKeys,
+        datasets: [{
+          data: appKeys.map(k => summary.byAppType[k]?.total_requests || 0),
+          backgroundColor: ['#004170', '#00a3e0', '#10b981', '#f59e0b', '#8b5cf6']
+        }]
+      },
+      options: {
+        plugins: {
+          title: { display: true, text: 'Requests by Application Service' },
+          legend: { position: 'bottom' }
+        }
+      }
+    }) : Promise.resolve(null),
+    dailyHistory.length > 0 ? generateChartDataUri({
+      type: 'bar',
+      data: {
+        labels: dailyHistory.slice(-25).map(d => d.date || d.label),
+        datasets: [
+          { label: 'Searches', data: dailyHistory.slice(-25).map(d => d.stac?.searches || 0), backgroundColor: '#0284c7' },
+          { label: 'Mutations', data: dailyHistory.slice(-25).map(d => (d.stac?.creates || 0) + (d.stac?.updates || 0) + (d.stac?.deletes || 0)), backgroundColor: '#8b5cf6' }
+        ]
+      },
+      options: {
+        plugins: {
+          title: { display: true, text: 'STAC Searches and Mutations Evolution' },
+          legend: { position: 'bottom' }
+        },
+        scales: { x: { stacked: true }, y: { stacked: true } }
+      }
+    }) : Promise.resolve(null)
+  ]);
+
   let md = '';
   md += `# GitArgo Workspace Analytics & Service Access Report\n\n`;
   md += `**Report Period:** ${currentQuarter}\n`;
@@ -355,6 +460,9 @@ function generateAnalyticsQuarterlyReport(data = {}) {
   md += `| **Cold Parquet Historical Days** | ${dailyHistory.length} recorded partitions | S3 Hive Partitions | Cold Archive Enabled |\n\n`;
 
   md += `## 2. eoAPI Geospatial Suite Activity\n\n`;
+  if (stacActivityChartUri) {
+    md += `![STAC Activity Evolution](${stacActivityChartUri})\n\n`;
+  }
   md += `### STAC Catalog Operations\n`;
   md += `- **New Collections Ingested (POST):** ${totalStacCreates}\n`;
   md += `- **Collection Updates (PUT/PATCH):** ${totalStacUpdates}\n`;
@@ -374,6 +482,9 @@ function generateAnalyticsQuarterlyReport(data = {}) {
   }
 
   md += `## 3. Application Traffic Distribution\n\n`;
+  if (appTrafficChartUri) {
+    md += `![Application Traffic Distribution](${appTrafficChartUri})\n\n`;
+  }
   const byAppType = summary.byAppType || {};
   if (Object.keys(byAppType).length > 0) {
     md += `| Application Service | Total Requests | Share of Traffic |\n`;

@@ -275,9 +275,18 @@ async function extractOperationsMetrics(namespace, options = {}) {
         // Map response latency from serviceLatencies for running pods only
         let responseTimeMs = 0;
         const cleanPod = podName.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '').replace(/-[a-z0-9]{5}$/i, '');
+        const normalizedPod = cleanPod.replace(/^eoapi-(?:ro|rw)-/i, 'eoapi-');
         if (phase === 'Running') {
           for (const [sKey, ms] of Object.entries(serviceLatencies)) {
-            if (cleanPod.includes(sKey) || sKey.includes(cleanPod)) {
+            if (
+              cleanPod.includes(sKey) ||
+              sKey.includes(cleanPod) ||
+              normalizedPod.includes(sKey) ||
+              sKey.includes(normalizedPod) ||
+              (cleanPod.includes('raster') && sKey.includes('titiler')) ||
+              (cleanPod.includes('vector') && sKey.includes('tipg')) ||
+              (cleanPod.includes('stac') && sKey.includes('stac'))
+            ) {
               responseTimeMs = ms;
               break;
             }
@@ -285,10 +294,16 @@ async function extractOperationsMetrics(namespace, options = {}) {
         }
 
         // Map external egress bytes for this pod/workload
-        let podEgressBytes = workloadEgress[podName] || workloadEgress[cleanPod] || 0;
+        let podEgressBytes = workloadEgress[podName] || workloadEgress[cleanPod] || workloadEgress[normalizedPod] || 0;
         if (!podEgressBytes) {
           for (const [wOwner, b] of Object.entries(workloadEgress)) {
-            if (cleanPod.includes(wOwner) || wOwner.includes(cleanPod)) {
+            const normOwner = wOwner.replace(/^eoapi-(?:ro|rw)-/i, 'eoapi-');
+            if (
+              cleanPod.includes(wOwner) ||
+              wOwner.includes(cleanPod) ||
+              normalizedPod.includes(normOwner) ||
+              normOwner.includes(normalizedPod)
+            ) {
               podEgressBytes = b;
               break;
             }
@@ -417,6 +432,44 @@ async function extractOperationsMetrics(namespace, options = {}) {
       }
     } else {
       // Completely terminated workload that is no longer running in K8s
+      let errCpuCores = 0;
+      let errMemBytes = 0;
+      let errCpuLim = '';
+      let errMemLim = '';
+      let errCpuReq = '';
+      let errMemReq = '';
+
+      if (errPod.startsWith('jupyter-')) {
+        try {
+          const errCpuQuery = `max_over_time(rate(container_cpu_usage_seconds_total{name=~".*_${errPod}_.*",name!~".*k8s_POD_.*"}[5m])[1d:1m]) or sum(rate(container_cpu_usage_seconds_total{name=~".*_${errPod}_.*",name!~".*k8s_POD_.*"}[5m])) or sum(rate(container_cpu_usage_seconds_total{pod=~".*${errPod}.*",container!="POD"}[5m]))`;
+          const errMemQuery = `max_over_time(container_memory_working_set_bytes{name=~".*_${errPod}_.*",name!~".*k8s_POD_.*"}[1d]) or sum(container_memory_working_set_bytes{name=~".*_${errPod}_.*",name!~".*k8s_POD_.*"}) or sum(container_memory_working_set_bytes{pod=~".*${errPod}.*",container!="POD"})`;
+          const errLimQuery = `kube_pod_container_resource_limits{pod=~"${errPod}.*"}`;
+          const errReqQuery = `kube_pod_container_resource_requests{pod=~"${errPod}.*"}`;
+
+          const [cData, mData, limData, reqData] = await Promise.all([
+            queryPrometheus(errCpuQuery, time),
+            queryPrometheus(errMemQuery, time),
+            queryPrometheus(errLimQuery, time),
+            queryPrometheus(errReqQuery, time)
+          ]);
+          errCpuCores = parsePrometheusValue(cData);
+          errMemBytes = parsePrometheusValue(mData);
+
+          if (limData?.result && Array.isArray(limData.result)) {
+            for (const r of limData.result) {
+              if (r.metric?.resource === 'cpu' && r.value?.[1]) errCpuLim = String(r.value[1]);
+              if (r.metric?.resource === 'memory' && r.value?.[1]) errMemLim = String(r.value[1]);
+            }
+          }
+          if (reqData?.result && Array.isArray(reqData.result)) {
+            for (const r of reqData.result) {
+              if (r.metric?.resource === 'cpu' && r.value?.[1]) errCpuReq = String(r.value[1]);
+              if (r.metric?.resource === 'memory' && r.value?.[1]) errMemReq = String(r.value[1]);
+            }
+          }
+        } catch (e) {}
+      }
+
       records.push({
         timestamp: targetTimeMs,
         timestamp_iso: timestampIso,
@@ -430,8 +483,8 @@ async function extractOperationsMetrics(namespace, options = {}) {
         is_failing: false,
         is_crashloop: false,
         last_restart_time: null,
-        cpu_usage_cores: 0,
-        memory_usage_bytes: 0,
+        cpu_usage_cores: Number(errCpuCores || 0),
+        memory_usage_bytes: Number(errMemBytes || 0),
         vulnerabilities_critical: 0,
         vulnerabilities_high: 0,
         vulnerabilities_medium: 0,
@@ -441,10 +494,10 @@ async function extractOperationsMetrics(namespace, options = {}) {
         avg_response_time_ms: 0,
         egress_bytes: 0,
         jupyter_user: errPod.startsWith('jupyter-') ? (errPod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user') : null,
-        cpu_request: '',
-        cpu_limit: '',
-        memory_request: '',
-        memory_limit: '',
+        cpu_request: errCpuReq,
+        cpu_limit: errCpuLim,
+        memory_request: errMemReq,
+        memory_limit: errMemLim,
         gpu_limit: ''
       });
     }

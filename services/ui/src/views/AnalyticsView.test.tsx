@@ -56,7 +56,7 @@ test("renders Analytics Dashboard with applications usage statistics", async () 
   expect(screen.getByText(/Service Access Tracking/i)).toBeInTheDocument();
   expect(screen.getAllByText(/1,250/i).length).toBeGreaterThan(0);
   expect(screen.getByText(/eoAPI Geospatial Services Suite/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/Service Not Running or Idle/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Service (?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
 });
 
 test("handles Clear Historic Data confirmation modal in AnalyticsView", async () => {
@@ -274,7 +274,7 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
 
   // Now shows the suite details and a Collapse button
   expect(await screen.findByText(/Collapse/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/Service Not Running or Idle/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/Service (?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
 
   // Click to expand Matomo if second button exists
   if (expandBtns[1]) {
@@ -360,4 +360,122 @@ test("renders active Matomo section with 30-day activity chart and dual ranking 
   expect(screen.getAllByText(/\/workflows/i).length).toBeGreaterThan(0);
   expect(screen.getByText(/Top Custom Client Events/i)).toBeInTheDocument();
   expect(screen.getAllByText(/WorkflowSubmission/i).length).toBeGreaterThan(0);
+});
+
+test("toggles STAC access time range between 24h and 30d", async () => {
+  const getAnalyticsSpy = vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: { totalRequests: 100, activeApps: 1, byAppType: {} },
+    items: [],
+    trends: {
+      dailyHistory: [],
+      stacMutations: { points: [] },
+      topCollections: [],
+      stacAnalytics: {
+        overview: {
+          totalRequests: 80,
+          avgReqPerMin: 0.06,
+          uniqueClients: 4,
+          searchRequests: 25,
+          clientErrors4xx: 2,
+          serverErrors5xx: 0
+        },
+        timeseries: [
+          {
+            time: "12:00",
+            timestamp: Date.now(),
+            search: 10,
+            collectionItems: 20,
+            singleItem: 5,
+            collectionMetadata: 15,
+            collectionsList: 10,
+            other: 20,
+            status2xx: 75,
+            status3xx: 3,
+            status4xx: 2,
+            status5xx: 0
+          }
+        ],
+        topCollections: [{ collection: "noaa-emergency-response", requests: 35 }],
+        topClients: [{ client: "144.208.202.81", requests: 50 }],
+        httpMethods: [{ method: "GET", count: 70 }, { method: "POST", count: 10 }],
+        topPaths: [{ method: "GET", path: "/stac/collections/noaa-emergency-response/items", requests: 20 }],
+        errors: [{ status: 404, method: "GET", path: "/stac/collections/bad", requests: 2 }]
+      }
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  const btn24h = screen.getByRole("button", { name: /^24h$/i });
+  const btn30d = screen.getByRole("button", { name: /^30d$/i });
+
+  expect(btn24h).toBeInTheDocument();
+  expect(btn30d).toBeInTheDocument();
+
+  // Click 30d
+  btn30d.click();
+  await waitFor(() => {
+    expect(getAnalyticsSpy).toHaveBeenCalledWith(undefined, "30d");
+  });
+
+  // Click 24h
+  btn24h.click();
+  await waitFor(() => {
+    expect(getAnalyticsSpy).toHaveBeenCalledWith(undefined, "24h");
+  });
+});
+
+test("opens 30-day evolution modal when clicking a STAC KPI card", async () => {
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+    summary: { totalRequests: 100, activeApps: 1, byAppType: {} },
+    items: [],
+    trends: {
+      dailyHistory: [
+        { label: "01.12", date: "2026-12-01", totalRequests: 50, stac: { searches: 15 } }
+      ],
+      stacMutations: { points: [] },
+      topCollections: [],
+      stacAnalytics: {
+        overview: {
+          totalRequests: 80,
+          avgReqPerMin: 0.06,
+          uniqueClients: 4,
+          searchRequests: 25,
+          clientErrors4xx: 0,
+          serverErrors5xx: 0
+        },
+        timeseries: [],
+        topCollections: [],
+        topClients: [],
+        httpMethods: [],
+        topPaths: [],
+        errors: []
+      }
+    },
+    timestamp: new Date().toISOString()
+  });
+
+  render(
+    <Router>
+      <AnalyticsView />
+    </Router>
+  );
+
+  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+
+  // Find the 'Avg Req / Min' card and click it
+  const avgReqCard = screen.getByText(/Avg Req \/ Min/i).closest("div");
+  expect(avgReqCard).toBeInTheDocument();
+  avgReqCard?.click();
+
+  // Modal should open with historical trend title
+  expect(await screen.findByText(/30-Day Evolution: Avg Requests \/ Min/i)).toBeInTheDocument();
+  expect(screen.getByText(/Daily trends across partitioned Parquet archives/i)).toBeInTheDocument();
 });

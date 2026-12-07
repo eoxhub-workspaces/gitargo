@@ -23,10 +23,11 @@ export const getOperationsTelemetry = async (
  * Fetches application usage and analytics telemetry.
  */
 export const getAnalyticsTelemetry = async (
-  namespace?: string
+  namespace?: string,
+  range = "24h"
 ): Promise<AnalyticsTelemetryResponse> => {
   const response = await api.get<AnalyticsTelemetryResponse>("/telemetry/analytics", {
-    params: { namespace }
+    params: { namespace, range }
   });
   return response.data;
 };

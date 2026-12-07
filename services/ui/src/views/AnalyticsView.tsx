@@ -38,6 +38,7 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
+  Legend,
   ResponsiveContainer,
   PieChart,
   Pie,
@@ -51,6 +52,30 @@ const APP_COLORS: Record<string, string> = {
   "workspace-ui": "#f97316",
   "matomo-spa": "#8b5cf6",
   default: "#64748b"
+};
+
+const STAC_METHOD_COLORS: Record<string, string> = {
+  GET: "#10b981",
+  POST: "#6366f1",
+  PUT: "#f59e0b",
+  PATCH: "#f97316",
+  DELETE: "#ef4444"
+};
+
+const ENDPOINT_COLORS: Record<string, string> = {
+  search: "#8b5cf6",
+  collectionItems: "#0284c7",
+  singleItem: "#06b6d4",
+  collectionMetadata: "#004170",
+  collectionsList: "#10b981",
+  other: "#94a3b8"
+};
+
+const STATUS_COLORS: Record<string, string> = {
+  status2xx: "#10b981",
+  status3xx: "#3b82f6",
+  status4xx: "#f97316",
+  status5xx: "#ef4444"
 };
 
 export const AnalyticsView: React.FC = () => {
@@ -71,6 +96,7 @@ export const AnalyticsView: React.FC = () => {
 
   // STAC 30-Day Evolution Modal State
   const [stacMutationsModalOpen, setStacMutationsModalOpen] = useState(false);
+  const [trendModalMetric, setTrendModalMetric] = useState<"requests" | "rate" | "clients" | "searches" | null>(null);
 
   // Matomo Chart Mode State
   const [matomoChartMode, setMatomoChartMode] = useState<"visits" | "pageviews" | "events">("visits");
@@ -78,24 +104,39 @@ export const AnalyticsView: React.FC = () => {
   // Collapsible state for eoAPI suite
   const [eoapiCollapsed, setEoapiCollapsed] = useState(false);
 
-  const fetchData = useCallback(async () => {
+  // STAC Time Range State (24h vs 30d)
+  const [stacTimeRange, setStacTimeRange] = useState<"24h" | "30d">("24h");
+  const [rangeLoading, setRangeLoading] = useState(false);
+
+  const fetchData = useCallback(async (range = stacTimeRange) => {
     try {
-      const res = await getAnalyticsTelemetry();
+      const res = await getAnalyticsTelemetry(undefined, range);
       setData(res);
     } catch (err: any) {
       toast.error(err.message || "Failed to load analytics telemetry");
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [stacTimeRange]);
 
   useEffect(() => {
-    fetchData();
+    fetchData(stacTimeRange);
     const interval = setInterval(() => {
-      fetchData();
+      fetchData(stacTimeRange);
     }, 30000); // 30s auto-refresh
     return () => clearInterval(interval);
-  }, [fetchData]);
+  }, [fetchData, stacTimeRange]);
+
+  const handleStacRangeChange = async (newRange: "24h" | "30d") => {
+    if (newRange === stacTimeRange) return;
+    setStacTimeRange(newRange);
+    setRangeLoading(true);
+    try {
+      await fetchData(newRange);
+    } finally {
+      setRangeLoading(false);
+    }
+  };
 
   const handleConfirmClearHistoric = async () => {
     setClearingHistoric(true);
@@ -104,13 +145,14 @@ export const AnalyticsView: React.FC = () => {
       if (res.success) {
         toast.success(`Analytics cold data deleted (${res.deletedCount} files). Re-sync initiated!`);
         setClearModalOpen(false);
-        await fetchData();
+        setClearingHistoric(false);
+        fetchData();
       } else {
         toast.error(res.reason || "Failed to clear analytics cold storage");
+        setClearingHistoric(false);
       }
     } catch (err: any) {
       toast.error(err.message || "Failed to clear analytics cold data");
-    } finally {
       setClearingHistoric(false);
     }
   };
@@ -208,26 +250,36 @@ export const AnalyticsView: React.FC = () => {
   // 30-Day Total Evaluated Requests across all recorded days
   const total30dRequests = dailyHistory.reduce((acc, d) => acc + (d.totalRequests || 0), 0) || summary.totalRequests;
 
+  // Deployed service detection from Kubernetes API
+  const isStacDeployed = data?.deployedServices?.stac ?? false;
+  const isTitilerDeployed = data?.deployedServices?.titiler ?? false;
+  const isTipgDeployed = data?.deployedServices?.tipg ?? false;
+  const isEoapiDeployed = data?.deployedServices?.eoapi ?? (isStacDeployed || isTitilerDeployed || isTipgDeployed);
+
   // --- STAC (eoapi-stac) Analytics ---
+  const stacAnalytics = data?.trends?.stacAnalytics;
   const stacItems = items.filter((i) => i.app_type === "eoapi-stac");
-  const isStacActive = stacItems.some((i) => (i.request_count || 0) > 0);
+  const isStacActive = isStacDeployed || (stacAnalytics?.overview?.totalRequests || 0) > 0 || stacItems.some((i) => (i.request_count || 0) > 0);
 
   const stacCollectionCounts: Record<string, number> = {};
   let stacSearches = 0;
   let stacCreates = 0;
   let stacUpdates = 0;
   let stacDeletes = 0;
+  let stacCatalogBrowsing = 0;
 
   for (const i of stacItems) {
     const count = i.request_count || 0;
     if (i.event_category === "collection_access") {
-      const colName = i.event_name || i.endpoint.replace("/collections/", "");
+      const colName = i.event_name || i.endpoint.replace(/^\/(?:(?:api\/)?stac\/)?collections\//, "").split("/")[0];
       stacCollectionCounts[colName] = (stacCollectionCounts[colName] || 0) + count;
       if (i.method === "POST" || i.event_action === "POST") stacCreates += count;
       if (i.method === "PUT" || i.method === "PATCH" || i.event_action === "PUT") stacUpdates += count;
       if (i.method === "DELETE" || i.event_action === "DELETE") stacDeletes += count;
     } else if (i.event_category === "search" || i.endpoint.includes("/search")) {
       stacSearches += count;
+    } else if (i.event_category === "catalog_browse" || i.endpoint.includes("/collections") || i.endpoint === "/") {
+      stacCatalogBrowsing += count;
     }
   }
 
@@ -238,10 +290,39 @@ export const AnalyticsView: React.FC = () => {
 
   const mostAccessedStacCollection = topStacCollections[0]?.collection || "None";
   const totalStacMutations = stacCreates + stacUpdates + stacDeletes;
+  const totalCollectionQueries = Object.values(stacCollectionCounts).reduce((acc, c) => acc + c, 0);
+
+  // Grafana-aligned STAC metrics & fallbacks
+  const stacOverview = stacAnalytics?.overview || {
+    totalRequests: summary.byAppType?.["eoapi-stac"]?.total_requests || totalCollectionQueries + stacSearches,
+    avgReqPerMin: Number(((summary.byAppType?.["eoapi-stac"]?.total_requests || totalCollectionQueries + stacSearches) / (stacTimeRange === "30d" ? 43200 : 1440)).toFixed(2)),
+    uniqueClients: 0,
+    searchRequests: stacSearches,
+    clientErrors4xx: 0,
+    serverErrors5xx: 0
+  };
+
+  const stacTimeseries = stacAnalytics?.timeseries || [];
+  const stacTopCollections = stacAnalytics?.topCollections && stacAnalytics.topCollections.length > 0
+    ? stacAnalytics.topCollections
+    : topStacCollections.map((c) => ({ collection: c.collection, requests: c.count }));
+
+  const stacTopClients = stacAnalytics?.topClients || [];
+  const stacHttpMethods = stacAnalytics?.httpMethods && stacAnalytics.httpMethods.length > 0
+    ? stacAnalytics.httpMethods
+    : [
+        ...(totalCollectionQueries > 0 ? [{ method: "GET", count: totalCollectionQueries }] : []),
+        ...(stacCreates > 0 ? [{ method: "POST", count: stacCreates }] : []),
+        ...(stacUpdates > 0 ? [{ method: "PUT", count: stacUpdates }] : []),
+        ...(stacDeletes > 0 ? [{ method: "DELETE", count: stacDeletes }] : [])
+      ];
+
+  const stacTopPaths = stacAnalytics?.topPaths || [];
+  const stacErrors = stacAnalytics?.errors || [];
 
   // --- TiTiler (eoapi-titiler) Analytics ---
   const titilerItems = items.filter((i) => i.app_type === "eoapi-titiler");
-  const isTitilerActive = titilerItems.some((i) => (i.request_count || 0) > 0);
+  const isTitilerActive = isTitilerDeployed || titilerItems.some((i) => (i.request_count || 0) > 0);
   const titilerLayerCounts: Record<string, number> = {};
   let titilerRenders = 0;
 
@@ -259,7 +340,7 @@ export const AnalyticsView: React.FC = () => {
 
   // --- TiPg (eoapi-tipg) Analytics ---
   const tipgItems = items.filter((i) => i.app_type === "eoapi-tipg");
-  const isTipgActive = tipgItems.some((i) => (i.request_count || 0) > 0);
+  const isTipgActive = isTipgDeployed || tipgItems.some((i) => (i.request_count || 0) > 0);
   const tipgCollectionCounts: Record<string, number> = {};
   let tipgFeatureQueries = 0;
 
@@ -384,7 +465,13 @@ export const AnalyticsView: React.FC = () => {
   const stacMutationPoints = data?.trends?.stacMutations?.points || [];
   const fileBrowserPoints = data?.trends?.fileBrowser?.points || [];
 
-  const isEoapiSuiteActive = isStacActive || isTitilerActive || isTipgActive;
+  const isEoapiSuiteActive = isEoapiDeployed || isStacActive || isTitilerActive || isTipgActive;
+
+  // Active services count based on all detected/active services in the workspace
+  const activeServicesCount =
+    (isEoapiSuiteActive ? 1 : 0) +
+    (isMatomoActive ? 1 : 0) +
+    (isFileBrowserActive ? 1 : 0);
 
   // Auto-collapse eoapi block if no services are running in this namespace
   useEffect(() => {
@@ -480,7 +567,7 @@ export const AnalyticsView: React.FC = () => {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Active Services</p>
-              <h3 className="text-2xl font-bold text-gray-900 mt-1">{summary.activeApps} Services</h3>
+              <h3 className="text-2xl font-bold text-gray-900 mt-1">{activeServicesCount || summary.activeApps || 1} Services</h3>
               <p className="text-xs text-gray-500 mt-1">Generating access events</p>
             </div>
             <div className="p-3 bg-emerald-50 text-emerald-600 rounded-lg">
@@ -520,7 +607,499 @@ export const AnalyticsView: React.FC = () => {
         </div>
       </div>
 
+{/* ============================================================ */}
+      {/* --- VISUAL GROUP: eoAPI GEOSPATIAL SERVICES SUITE --- */}
       {/* ============================================================ */}
+      {!isEoapiSuiteActive && eoapiCollapsed ? (
+        <div className="border border-gray-200 bg-gray-50/70 rounded-xl p-4 transition-all">
+          <button
+            type="button"
+            onClick={() => setEoapiCollapsed(false)}
+            className="w-full flex items-center justify-between focus:outline-none"
+          >
+            <div className="flex items-center space-x-3">
+              <div className="p-2 bg-gray-200 rounded-lg text-gray-400">
+                <GlobeAltIcon className="h-5 w-5" />
+              </div>
+              <div className="text-left">
+                <div className="flex items-center space-x-2">
+                  <h3 className="text-sm font-bold text-gray-700">eoAPI Geospatial Services Suite</h3>
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-200 text-gray-600">
+                    Inactive in this workspace
+                  </span>
+                </div>
+                <p className="text-xs text-gray-400 mt-0.5">
+                  STAC, TiTiler, and TiPg are not running in this namespace. Click to expand.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium">
+              <span>Expand</span>
+              <ChevronRightIcon className="h-4 w-4 text-gray-400" />
+            </div>
+          </button>
+        </div>
+      ) : (
+        <div className="border-2 border-blue-200 bg-blue-50/20 rounded-xl p-5 space-y-6">
+          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-blue-100 pb-3">
+            <div className="flex items-center space-x-2.5">
+              <div className="p-2 bg-[#004170] rounded-lg text-white">
+                <GlobeAltIcon className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-base font-bold text-[#004170]">eoAPI Geospatial Services Suite</h2>
+                <p className="text-xs text-gray-500">
+                  Interconnected cloud-native services: STAC Catalog, TiTiler Dynamic Raster Tiles, and TiPg Vector Features
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center space-x-2">
+              <span
+                className={`text-xs px-2.5 py-1 rounded font-semibold ${
+                  isEoapiSuiteActive
+                    ? ((stacOverview.totalRequests || 0) + titilerRenders + tipgFeatureQueries) > 0
+                      ? "bg-emerald-100 text-emerald-800"
+                      : "bg-blue-100 text-blue-800"
+                    : "bg-gray-100 text-gray-600"
+                }`}
+              >
+                {isEoapiSuiteActive
+                  ? ((stacOverview.totalRequests || 0) + titilerRenders + tipgFeatureQueries) > 0
+                    ? "Active Ingress"
+                    : "Deployed & Online (Idle)"
+                  : "Suite Inactive in Workspace"}
+              </span>
+              {!isEoapiSuiteActive && (
+                <button
+                  type="button"
+                  onClick={() => setEoapiCollapsed(true)}
+                  className="text-xs text-gray-500 hover:text-gray-800 underline ml-2"
+                >
+                  Collapse
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* 1. STAC API (eoapi-stac) Block */}
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#004170]" />
+                <h3 className="text-sm font-bold text-gray-900">STAC Metadata Catalog (eoapi-stac)</h3>
+              </div>
+              {isStacActive && !rangeLoading && (
+                <span className="text-xs font-mono text-gray-500">
+                  {stacOverview.totalRequests.toLocaleString()} total requests
+                </span>
+              )}
+            </div>
+
+            {!isStacActive ? (
+              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
+                    <CircleStackIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700">
+                      {isStacDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
+                    </h4>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      {isStacDeployed
+                        ? "STAC catalog service is running and ready in this namespace. Waiting for catalog requests."
+                        : "STAC metadata catalog is not deployed in this workspace namespace."}
+                    </p>
+                  </div>
+                </div>
+                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
+                  isStacDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
+                }`}>
+                  {isStacDeployed ? "Online (Idle)" : "Not Deployed"}
+                </span>
+              </div>
+            ) : (
+              <div className="relative space-y-4">
+                {rangeLoading && (
+                  <div className="absolute inset-0 bg-white/75 backdrop-blur-[2px] z-20 flex flex-col items-center justify-center space-y-3 rounded-lg min-h-[350px]">
+                    <Spinner />
+                    <div className="text-center">
+                      <p className="text-sm font-semibold text-gray-800">
+                        Loading {stacTimeRange === "24h" ? "24-Hour Access Analytics" : "30-Day Historical Trends"}...
+                      </p>
+                      <p className="text-xs text-gray-500 mt-0.5">
+                        {stacTimeRange === "24h"
+                          ? "Querying rolling in-memory window"
+                          : "Aggregating historical Parquet partitions from S3"}
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* 1. INTERACTIVE OVERVIEW STAT CARDS (Click to view 30-day trend) */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div
+                    onClick={() => setTrendModalMetric("requests")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Requests</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-[#004170] mt-1">{stacOverview.totalRequests.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{stacTimeRange} total volume</p>
+                  </div>
+
+                  <div
+                    onClick={() => setTrendModalMetric("rate")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Req / Min</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-cyan-700 mt-1">{stacOverview.avgReqPerMin.toFixed(2)}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
+                  </div>
+
+                  <div
+                    onClick={() => setTrendModalMetric("clients")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Unique Clients</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-indigo-700 mt-1">{stacOverview.uniqueClients.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Distinct IP addresses</p>
+                  </div>
+
+                  <div
+                    onClick={() => setTrendModalMetric("searches")}
+                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
+                  >
+                    <div className="flex justify-between items-start">
+                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">/search Requests</p>
+                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
+                        30d trend →
+                      </span>
+                    </div>
+                    <h4 className="text-xl font-bold text-purple-700 mt-1">{stacOverview.searchRequests.toLocaleString()}</h4>
+                    <p className="text-[10px] text-gray-400 mt-0.5">Catalog item searches</p>
+                  </div>
+                </div>
+
+                {/* 2. REQUESTS BY ENDPOINT TYPE CHART (with 24h / 30d toggle in header) */}
+                <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-gray-100 pb-2">
+                    <div>
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Requests by Endpoint Type</h4>
+                      <p className="text-[11px] text-gray-400">Normalised STAC endpoint types</p>
+                    </div>
+
+                    <div className="flex items-center space-x-2">
+                      {rangeLoading && (
+                        <div className="flex items-center space-x-1.5 text-xs text-[#004170] bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
+                          <Spinner />
+                          <span>Updating...</span>
+                        </div>
+                      )}
+                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleStacRangeChange("24h")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            stacTimeRange === "24h"
+                              ? "bg-[#004170] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          } ${rangeLoading ? "opacity-60 cursor-not-allowed" : ""}`}
+                        >
+                          24h
+                        </button>
+                        <button
+                          type="button"
+                          disabled={rangeLoading}
+                          onClick={() => handleStacRangeChange("30d")}
+                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                            stacTimeRange === "30d"
+                              ? "bg-[#004170] text-white shadow-sm"
+                              : "text-gray-600 hover:text-gray-900"
+                          } ${rangeLoading ? "opacity-60 cursor-not-allowed" : ""}`}
+                        >
+                          30d
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="h-64 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={stacTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
+                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                        <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                        <Tooltip />
+                        <Legend wrapperStyle={{ fontSize: 10, paddingTop: 4 }} />
+                        <Bar dataKey="search" name="search" stackId="a" fill={ENDPOINT_COLORS.search} />
+                        <Bar dataKey="collectionItems" name="collection items" stackId="a" fill={ENDPOINT_COLORS.collectionItems} />
+                        <Bar dataKey="singleItem" name="single item" stackId="a" fill={ENDPOINT_COLORS.singleItem} />
+                        <Bar dataKey="collectionMetadata" name="collection metadata" stackId="a" fill={ENDPOINT_COLORS.collectionMetadata} />
+                        <Bar dataKey="collectionsList" name="collections list" stackId="a" fill={ENDPOINT_COLORS.collectionsList} />
+                        <Bar dataKey="other" name="other" stackId="a" fill={ENDPOINT_COLORS.other} />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                {/* 3. WHO AND WHAT: Top Collections, Top Clients, and Top Requested Paths */}
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {/* Top Collections */}
+                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Collections</h4>
+                      <span className="text-[11px] text-gray-400">{stacTopCollections.length} active</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                      {stacTopCollections.length > 0 ? (
+                        <table className="min-w-full text-xs">
+                          <tbody className="divide-y divide-gray-100">
+                            {stacTopCollections.map((c, idx) => {
+                              const maxReq = stacTopCollections[0]?.requests || 1;
+                              const pct = Math.round((c.requests / maxReq) * 100);
+                              return (
+                                <tr key={idx} className="hover:bg-gray-50">
+                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
+                                    {c.collection}
+                                  </td>
+                                  <td className="py-1.5 pl-2 text-right">
+                                    <div className="flex items-center justify-end space-x-2">
+                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                        <div className="bg-[#004170] h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                                      </div>
+                                      <span className="font-bold text-gray-700 min-w-[28px]">{c.requests.toLocaleString()}</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 py-6 text-center">No collection accesses in this period</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Top Clients */}
+                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Clients</h4>
+                      <span className="text-[11px] text-gray-400">{stacTopClients.length} IPs</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                      {stacTopClients.length > 0 ? (
+                        <table className="min-w-full text-xs">
+                          <tbody className="divide-y divide-gray-100">
+                            {stacTopClients.map((cl, idx) => {
+                              const maxReq = stacTopClients[0]?.requests || 1;
+                              const pct = Math.round((cl.requests / maxReq) * 100);
+                              return (
+                                <tr key={idx} className="hover:bg-gray-50">
+                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={cl.client}>
+                                    {cl.client}
+                                  </td>
+                                  <td className="py-1.5 pl-2 text-right">
+                                    <div className="flex items-center justify-end space-x-2">
+                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                        <div className="bg-cyan-600 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                                      </div>
+                                      <span className="font-bold text-gray-700 min-w-[28px]">{cl.requests.toLocaleString()}</span>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 py-6 text-center">No client logs recorded</p>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Top Requested Paths */}
+                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Requested Paths</h4>
+                      <span className="text-[11px] text-gray-400">Endpoints</span>
+                    </div>
+                    <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                      {stacTopPaths.length > 0 ? (
+                        <table className="min-w-full text-xs">
+                          <tbody className="divide-y divide-gray-100">
+                            {stacTopPaths.map((p, idx) => (
+                              <tr key={idx} className="hover:bg-gray-50">
+                                <td className="py-1.5 pr-1 font-mono text-gray-800 truncate max-w-[140px]" title={p.path}>
+                                  <span className="font-semibold text-blue-700 mr-1">[{p.method}]</span>
+                                  {p.path}
+                                </td>
+                                <td className="py-1.5 pl-1 text-right font-bold text-gray-700">
+                                  {p.requests.toLocaleString()}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      ) : (
+                        <p className="text-xs text-gray-400 py-6 text-center">No path access events recorded</p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 4. Clickable Mutations Card for Cold Storage Trend */}
+                <div
+                  onClick={() => setStacMutationsModalOpen(true)}
+                  className="bg-white p-3.5 rounded-lg border border-purple-200 hover:border-purple-300 shadow-sm flex items-center justify-between cursor-pointer group transition-all"
+                >
+                  <div className="flex items-center space-x-3">
+                    <div className="p-2 bg-purple-100 text-purple-700 rounded-lg">
+                      <PlusCircleIcon className="h-5 w-5" />
+                    </div>
+                    <div>
+                      <h4 className="text-xs font-bold text-gray-900 group-hover:text-purple-700 transition-colors">
+                        Catalog Collection Mutations (Cold Parquet Storage)
+                      </h4>
+                      <p className="text-[11px] text-gray-500">
+                        {totalStacMutations} total mutations ({stacCreates} creates, {stacUpdates} updates, {stacDeletes} deletes) across historical partitions
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center space-x-1 text-xs text-purple-600 font-semibold group-hover:underline">
+                    <span>30-Day Trend &amp; Evolution</span>
+                    <ChevronRightIcon className="h-4 w-4" />
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 2. TiTiler (eoapi-titiler) Block */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#00a3e0]" />
+                <h3 className="text-sm font-bold text-gray-900">Dynamic Raster Tile Engine (eoapi-titiler)</h3>
+              </div>
+              {isTitilerActive && (
+                <span className="text-xs font-mono text-gray-500">{titilerRenders.toLocaleString()} tile renders</span>
+              )}
+            </div>
+
+            {!isTitilerActive ? (
+              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
+                    <Square3Stack3DIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700">
+                      {isTitilerDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
+                    </h4>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      {isTitilerDeployed
+                        ? "TiTiler dynamic raster engine is running and ready in this namespace. Waiting for tile rendering requests."
+                        : "TiTiler dynamic raster engine is not deployed in this workspace namespace."}
+                    </p>
+                  </div>
+                </div>
+                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
+                  isTitilerDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
+                }`}>
+                  {isTitilerDeployed ? "Online (Idle)" : "Not Deployed"}
+                </span>
+              </div>
+            ) : (
+              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
+                    <span className="text-xs text-gray-500">Total Tile Renders</span>
+                    <p className="text-xl font-bold text-gray-900 mt-1">{titilerRenders.toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
+                    <span className="text-xs text-gray-500">Top Rendered Layer</span>
+                    <p className="text-base font-bold text-cyan-800 mt-1 truncate">
+                      {topTitilerLayers[0]?.layer || "None"}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 3. TiPg (eoapi-tipg) Block */}
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" />
+                <h3 className="text-sm font-bold text-gray-900">OGC Vector Features Engine (eoapi-tipg)</h3>
+              </div>
+              {isTipgActive && (
+                <span className="text-xs font-mono text-gray-500">{tipgFeatureQueries.toLocaleString()} feature queries</span>
+              )}
+            </div>
+
+            {!isTipgActive ? (
+              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
+                <div className="flex items-center space-x-3">
+                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
+                    <MapPinIcon className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <h4 className="text-xs font-semibold text-gray-700">
+                      {isTipgDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
+                    </h4>
+                    <p className="text-[11px] text-gray-400 mt-0.5">
+                      {isTipgDeployed
+                        ? "TiPg vector features API is running and ready in this namespace. Waiting for vector queries."
+                        : "TiPg vector features API is not deployed in this workspace namespace."}
+                    </p>
+                  </div>
+                </div>
+                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
+                  isTipgDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
+                }`}>
+                  {isTipgDeployed ? "Online (Idle)" : "Not Deployed"}
+                </span>
+              </div>
+            ) : (
+              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
+                    <span className="text-xs text-gray-500">Feature Query Volume</span>
+                    <p className="text-xl font-bold text-gray-900 mt-1">{tipgFeatureQueries.toLocaleString()}</p>
+                  </div>
+                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
+                    <span className="text-xs text-gray-500">Top Vector Collection</span>
+                    <p className="text-base font-bold text-emerald-800 mt-1 truncate">
+                      {topTipgCollections[0]?.collection || "None"}
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+{/* ============================================================ */}
       {/* --- VISUAL GROUP: S3 FILE BROWSER & PUBLIC SHARING --- */}
       {/* ============================================================ */}
       <div className="border border-orange-200 bg-orange-50/20 rounded-xl p-5 space-y-4">
@@ -637,297 +1216,6 @@ export const AnalyticsView: React.FC = () => {
           </div>
         )}
       </div>
-
-      {/* ============================================================ */}
-      {/* --- VISUAL GROUP: eoAPI GEOSPATIAL SERVICES SUITE --- */}
-      {/* ============================================================ */}
-      {!isEoapiSuiteActive && eoapiCollapsed ? (
-        <div className="border border-gray-200 bg-gray-50/70 rounded-xl p-4 transition-all">
-          <button
-            type="button"
-            onClick={() => setEoapiCollapsed(false)}
-            className="w-full flex items-center justify-between focus:outline-none"
-          >
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gray-200 rounded-lg text-gray-400">
-                <GlobeAltIcon className="h-5 w-5" />
-              </div>
-              <div className="text-left">
-                <div className="flex items-center space-x-2">
-                  <h3 className="text-sm font-bold text-gray-700">eoAPI Geospatial Services Suite</h3>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-200 text-gray-600">
-                    Inactive in this workspace
-                  </span>
-                </div>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  STAC, TiTiler, and TiPg are not running in this namespace. Click to expand.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium">
-              <span>Expand</span>
-              <ChevronRightIcon className="h-4 w-4 text-gray-400" />
-            </div>
-          </button>
-        </div>
-      ) : (
-        <div className="border-2 border-blue-200 bg-blue-50/20 rounded-xl p-5 space-y-6">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-blue-100 pb-3">
-            <div className="flex items-center space-x-2.5">
-              <div className="p-2 bg-[#004170] rounded-lg text-white">
-                <GlobeAltIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-[#004170]">eoAPI Geospatial Services Suite</h2>
-                <p className="text-xs text-gray-500">
-                  Interconnected cloud-native services: STAC Catalog, TiTiler Dynamic Raster Tiles, and TiPg Vector Features
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-2">
-              <span
-                className={`text-xs px-2.5 py-1 rounded font-semibold ${
-                  isEoapiSuiteActive
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-gray-100 text-gray-600"
-                }`}
-              >
-                {isEoapiSuiteActive ? "Active Ingress" : "Suite Inactive in Workspace"}
-              </span>
-              {!isEoapiSuiteActive && (
-                <button
-                  type="button"
-                  onClick={() => setEoapiCollapsed(true)}
-                  className="text-xs text-gray-500 hover:text-gray-800 underline ml-2"
-                >
-                  Collapse
-                </button>
-              )}
-            </div>
-          </div>
-
-          {/* 1. STAC API (eoapi-stac) Block */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#004170]" />
-                <h3 className="text-sm font-bold text-gray-900">STAC Metadata Catalog (eoapi-stac)</h3>
-              </div>
-              {isStacActive && (
-                <span className="text-xs font-mono text-gray-500">
-                  {stacItems.reduce((acc, i) => acc + (i.request_count || 0), 0).toLocaleString()} total requests
-                </span>
-              )}
-            </div>
-
-            {!isStacActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <CircleStackIcon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">Service Not Running or Idle</h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      No active STAC catalog requests or deployed pods detected in this workspace namespace.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-                  Not Running
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {/* STAC HERO CARDS: Nested inside eoAPI Suite */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Top Collection</p>
-                        <h4 className="text-lg font-bold text-gray-900 mt-1 truncate max-w-[170px]" title={mostAccessedStacCollection}>
-                          {mostAccessedStacCollection}
-                        </h4>
-                        <p className="text-xs text-gray-500 mt-1">Most queried catalog</p>
-                      </div>
-                      <div className="p-2.5 bg-cyan-50 text-cyan-600 rounded-lg">
-                        <GlobeAltIcon className="h-5 w-5" />
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Catalog Searches</p>
-                        <h4 className="text-xl font-bold text-gray-900 mt-1">{stacSearches.toLocaleString()}</h4>
-                        <p className="text-xs text-gray-500 mt-1">POST &amp; GET /search queries</p>
-                      </div>
-                      <div className="p-2.5 bg-blue-50 text-[#004170] rounded-lg">
-                        <MagnifyingGlassIcon className="h-5 w-5" />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Clickable Collection Mutations Card */}
-                  <div
-                    onClick={() => setStacMutationsModalOpen(true)}
-                    className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm hover:shadow-md hover:border-purple-300 transition-all cursor-pointer group"
-                  >
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <p className="text-xs font-semibold text-gray-500 uppercase tracking-wider">Collection Mutations</p>
-                        <h4 className="text-xl font-bold text-purple-700 mt-1">{totalStacMutations.toLocaleString()}</h4>
-                        <p className="text-xs text-gray-500 mt-1">Creates / Updates / Deletions</p>
-                      </div>
-                      <div className="p-2.5 bg-purple-50 text-purple-600 rounded-lg group-hover:bg-purple-100 transition-colors">
-                        <PlusCircleIcon className="h-5 w-5" />
-                      </div>
-                    </div>
-                    <div className="mt-3 pt-2 border-t border-gray-100 flex items-center justify-between text-xs text-purple-600 font-semibold group-hover:underline">
-                      <span>30-Day Trend &amp; Evolution</span>
-                      <ChevronRightIcon className="h-3.5 w-3.5" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* STAC Operations & Collections Breakdown */}
-                <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                    <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                      <span className="text-xs text-gray-500 block">Searches (/search)</span>
-                      <p className="text-lg font-bold text-gray-900 mt-0.5">{stacSearches.toLocaleString()}</p>
-                    </div>
-                    <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                      <span className="text-xs text-gray-500 block">New Collections (POST)</span>
-                      <p className="text-lg font-bold text-emerald-700 mt-0.5">{stacCreates.toLocaleString()}</p>
-                    </div>
-                    <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                      <span className="text-xs text-gray-500 block">Updates (PUT/PATCH)</span>
-                      <p className="text-lg font-bold text-amber-700 mt-0.5">{stacUpdates.toLocaleString()}</p>
-                    </div>
-                    <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                      <span className="text-xs text-gray-500 block">Deletions (DELETE)</span>
-                      <p className="text-lg font-bold text-rose-700 mt-0.5">{stacDeletes.toLocaleString()}</p>
-                    </div>
-                  </div>
-
-                  {topStacCollections.length > 0 && (
-                    <div>
-                      <h4 className="text-xs font-semibold text-gray-700 uppercase mb-2">Most Accessed Collections</h4>
-                      <div className="h-44 w-full">
-                        <ResponsiveContainer width="100%" height="100%">
-                          <BarChart data={topStacCollections} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
-                            <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                            <XAxis dataKey="collection" tick={{ fontSize: 11 }} />
-                            <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
-                            <Tooltip />
-                            <Bar dataKey="count" name="Access Count" fill="#004170" radius={[4, 4, 0, 0]} />
-                          </BarChart>
-                        </ResponsiveContainer>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 2. TiTiler (eoapi-titiler) Block */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#00a3e0]" />
-                <h3 className="text-sm font-bold text-gray-900">Dynamic Raster Tile Engine (eoapi-titiler)</h3>
-              </div>
-              {isTitilerActive && (
-                <span className="text-xs font-mono text-gray-500">{titilerRenders.toLocaleString()} tile renders</span>
-              )}
-            </div>
-
-            {!isTitilerActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <Square3Stack3DIcon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">Service Not Running or Idle</h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      No active TiTiler dynamic raster rendering detected in this workspace namespace.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-                  Not Running
-                </span>
-              </div>
-            ) : (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Total Tile Renders</span>
-                    <p className="text-xl font-bold text-gray-900 mt-1">{titilerRenders.toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Top Rendered Layer</span>
-                    <p className="text-base font-bold text-cyan-800 mt-1 truncate">
-                      {topTitilerLayers[0]?.layer || "None"}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* 3. TiPg (eoapi-tipg) Block */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" />
-                <h3 className="text-sm font-bold text-gray-900">OGC Vector Features Engine (eoapi-tipg)</h3>
-              </div>
-              {isTipgActive && (
-                <span className="text-xs font-mono text-gray-500">{tipgFeatureQueries.toLocaleString()} feature queries</span>
-              )}
-            </div>
-
-            {!isTipgActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <MapPinIcon className="h-5 w-5" />
-                  </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">Service Not Running or Idle</h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      No active TiPg vector feature access detected in this workspace namespace.
-                    </p>
-                  </div>
-                </div>
-                <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-                  Not Running
-                </span>
-              </div>
-            ) : (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Feature Query Volume</span>
-                    <p className="text-xl font-bold text-gray-900 mt-1">{tipgFeatureQueries.toLocaleString()}</p>
-                  </div>
-                  <div className="p-3 bg-gray-50 rounded-md border border-gray-100">
-                    <span className="text-xs text-gray-500">Top Vector Collection</span>
-                    <p className="text-base font-bold text-emerald-800 mt-1 truncate">
-                      {topTipgCollections[0]?.collection || "None"}
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
 
       {/* ============================================================ */}
       {/* --- VISUAL GROUP: MATOMO SPA USER ANALYTICS --- */}
@@ -1367,6 +1655,67 @@ export const AnalyticsView: React.FC = () => {
                   </>
                 )}
               </button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {/* --- MODAL: STAC 30-DAY HISTORICAL TREND FOR KPI CARDS --- */}
+      {trendModalMetric && (
+        <Modal
+          title={`30-Day Evolution: ${
+            trendModalMetric === "requests" ? "Total Requests" :
+            trendModalMetric === "rate" ? "Avg Requests / Min" :
+            trendModalMetric === "clients" ? "Unique Clients" : "Catalog Searches"
+          }`}
+          onHide={() => setTrendModalMetric(null)}
+        >
+          <div className="p-5 max-h-[80vh] overflow-y-auto space-y-4">
+            <div className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-200">
+              <div>
+                <p className="text-xs font-semibold text-gray-700">Historical Evolution (Cold Storage)</p>
+                <p className="text-[11px] text-gray-500">
+                  Daily trends across partitioned Parquet archives stored in S3.
+                </p>
+              </div>
+              <span className="text-xs font-mono font-bold text-[#004170] bg-blue-50 px-2.5 py-1 rounded border border-blue-200">
+                30-Day View
+              </span>
+            </div>
+
+            <div className="h-64 w-full bg-white p-3 border border-gray-200 rounded-lg">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={dailyHistory.map(d => {
+                    const stacReqs = (d.stac?.status2xx || 0) + (d.stac?.status3xx || 0) + (d.stac?.status4xx || 0) + (d.stac?.status5xx || 0);
+                    return {
+                      time: d.label,
+                      date: d.date,
+                      val:
+                        trendModalMetric === "requests" ? stacReqs :
+                        trendModalMetric === "rate" ? Number((stacReqs / 1440).toFixed(2)) :
+                        trendModalMetric === "clients" ? (d.stac?.collections ? Object.keys(d.stac.collections).length : 0) :
+                        (d.stac?.searches || 0)
+                    };
+                  })}
+                  margin={{ top: 10, right: 20, left: -10, bottom: 5 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                  <YAxis allowDecimals={trendModalMetric === "rate"} tick={{ fontSize: 10 }} width={40} />
+                  <Tooltip />
+                  <Bar
+                    dataKey="val"
+                    name={
+                      trendModalMetric === "requests" ? "Total Requests" :
+                      trendModalMetric === "rate" ? "Avg Req / Min" :
+                      trendModalMetric === "clients" ? "Clients (Est.)" : "Searches"
+                    }
+                    fill="#004170"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
             </div>
           </div>
         </Modal>

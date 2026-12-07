@@ -249,6 +249,36 @@ export interface ClearColdStorageResponse {
   rearchiveResult?: any;
 }
 
+export interface StacAccessStats {
+  overview: {
+    totalRequests: number;
+    avgReqPerMin: number;
+    uniqueClients: number;
+    searchRequests: number;
+    clientErrors4xx: number;
+    serverErrors5xx: number;
+  };
+  timeseries: Array<{
+    time: string;
+    timestamp: number;
+    search: number;
+    collectionItems: number;
+    singleItem: number;
+    collectionMetadata: number;
+    collectionsList: number;
+    other: number;
+    status2xx: number;
+    status3xx: number;
+    status4xx: number;
+    status5xx: number;
+  }>;
+  topCollections: Array<{ collection: string; requests: number }>;
+  topClients: Array<{ client: string; requests: number }>;
+  httpMethods: Array<{ method: string; count: number }>;
+  topPaths: Array<{ method: string; path: string; requests: number }>;
+  errors: Array<{ status: number; method: string; path: string; requests: number }>;
+}
+
 export interface AnalyticsMetricItem {
   timestamp: number;
   timestamp_iso: string;
@@ -300,6 +330,14 @@ export interface AnalyticsTelemetryResponse {
     }>;
   };
   items: AnalyticsMetricItem[];
+  deployedServices?: {
+    stac: boolean;
+    titiler: boolean;
+    tipg: boolean;
+    matomo: boolean;
+    workspaceUi: boolean;
+    eoapi: boolean;
+  };
   trends?: {
     dailyHistory: AnalyticsDailyHistoryItem[];
     stacMutations: {
@@ -342,6 +380,7 @@ export interface AnalyticsTelemetryResponse {
       topPages: Array<{ url: string; hits: number }>;
       topEvents: Array<{ category: string; count: number }>;
     };
+    stacAnalytics?: StacAccessStats;
   };
   coldStorage?: {
     enabled: boolean;

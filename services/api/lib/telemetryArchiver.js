@@ -19,6 +19,7 @@ const { extractOperationsMetrics } = require('./extractors/operationsExtractor')
 const { extractAnalyticsMetrics } = require('./extractors/analyticsExtractor');
 const { getLokiErrorTrends, simplifyPodName } = require('./lokiService');
 const { queryPrometheusRange, extractRouterServiceName } = require('./prometheusService');
+const eoapiPlugin = require('./plugins/eoapiPlugin');
 
 function simplifyServiceName(rawService) {
   if (!rawService || rawService === 'unknown') return '';
@@ -140,12 +141,13 @@ async function archiveTelemetry(options = {}) {
     errors: []
   };
 
-  const now = Date.now();
+  const now = new Date();
+  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 
   // Iterate backwards from today to BACKFILL_DAYS ago
   for (let offset = 0; offset <= backfillDays; offset++) {
-    const targetDate = new Date(now - offset * ONE_DAY_MS);
+    const targetDate = new Date(todayUtc.getTime() - offset * ONE_DAY_MS);
     const dateStr = targetDate.toISOString().slice(0, 10);
 
     // 1. Operations Archiving
@@ -244,6 +246,29 @@ function initTelemetryScheduler(k8sContext = {}) {
         console.error('[ARCHIVER] Scheduled job failed:', err.message);
       }
     });
+
+    // 5-Minute Delta Cache Synchronizer for live 24h rolling window
+    console.log('[ARCHIVER] Initializing 5-minute telemetry delta synchronizer');
+    cron.schedule('*/5 * * * *', async () => {
+      try {
+        const namespace = process.env.ARGO_NAMESPACE || 'default';
+        if (typeof eoapiPlugin.syncStac24hDelta === 'function') {
+          await eoapiPlugin.syncStac24hDelta(namespace);
+        }
+      } catch (err) {
+        console.warn('[DELTA-SYNC] 5-minute telemetry delta sync error:', err.message);
+      }
+    });
+
+    // Run initial warm-up sync asynchronously
+    setTimeout(async () => {
+      try {
+        const namespace = process.env.ARGO_NAMESPACE || 'default';
+        if (typeof eoapiPlugin.initStac24hCache === 'function') {
+          await eoapiPlugin.initStac24hCache(namespace);
+        }
+      } catch (e) {}
+    }, 1000);
   } else {
     // Zero-dependency native daily fallback scheduler
     console.log(`[ARCHIVER] node-cron not installed; using native daily scheduler for bucket "${bucket}"`);
@@ -492,7 +517,7 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
             jupyter.users.add(u);
 
-            const cpuStr = record.cpu_limit || record.cpu_request;
+            const cpuStr = record.cpu_limit || record.cpu_request || '';
             if (cpuStr) {
               const str = String(cpuStr).trim();
               const v = parseFloat(str);
@@ -500,7 +525,7 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
                 jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
               }
             }
-            const memStr = record.memory_limit || record.memory_request;
+            const memStr = record.memory_limit || record.memory_request || '';
             if (memStr) {
               const str = String(memStr).trim();
               const num = parseFloat(str);
@@ -531,38 +556,39 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           for (const record of liveRecords) {
             if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
               const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
-              if (!jupyter.users.has(u)) {
+              const isNewUser = !jupyter.users.has(u);
+              if (isNewUser) {
                 jupyter.sessions++;
                 jupyter.users.add(u);
+              }
 
-                const cpuStr = record.cpu_limit || record.cpu_request;
-                if (cpuStr) {
-                  const str = String(cpuStr).trim();
-                  const v = parseFloat(str);
-                  if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+              const cpuStr = record.cpu_limit || record.cpu_request;
+              if (cpuStr && (isNewUser || jupyter.cpuLimit === 0)) {
+                const str = String(cpuStr).trim();
+                const v = parseFloat(str);
+                if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+              }
+              const memStr = record.memory_limit || record.memory_request;
+              if (memStr && (isNewUser || jupyter.memLimitGb === 0)) {
+                const str = String(memStr).trim();
+                const num = parseFloat(str);
+                if (!isNaN(num)) {
+                  if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
+                  else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
+                  else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
+                  else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
                 }
-                const memStr = record.memory_limit || record.memory_request;
-                if (memStr) {
-                  const str = String(memStr).trim();
-                  const num = parseFloat(str);
-                  if (!isNaN(num)) {
-                    if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
-                    else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
-                    else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
-                    else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
-                  }
-                }
-                if (record.gpu_limit) {
-                  const g = parseInt(String(record.gpu_limit), 10);
-                  if (!isNaN(g)) jupyter.gpus += g;
-                }
+              }
+              if (record.gpu_limit && (isNewUser || jupyter.gpus === 0)) {
+                const g = parseInt(String(record.gpu_limit), 10);
+                if (!isNaN(g)) jupyter.gpus += g;
               }
 
               if (record.cpu_usage_cores) {
-                jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
+                jupyter.cpuUsage = Number(record.cpu_usage_cores || 0);
               }
               if (record.memory_usage_bytes) {
-                jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
+                jupyter.memUsageGb = Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
               }
             }
           }
@@ -609,37 +635,39 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           for (const record of liveRecords) {
             if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
               const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
-              if (!jupyter.users.has(u)) {
+              const isNewUser = !jupyter.users.has(u);
+              if (isNewUser) {
                 jupyter.sessions++;
                 jupyter.users.add(u);
-                const cpuStr = record.cpu_limit || record.cpu_request;
-                if (cpuStr) {
-                  const str = String(cpuStr).trim();
-                  const v = parseFloat(str);
-                  if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+              }
+
+              const cpuStr = record.cpu_limit || record.cpu_request;
+              if (cpuStr && (isNewUser || jupyter.cpuLimit === 0)) {
+                const str = String(cpuStr).trim();
+                const v = parseFloat(str);
+                if (!isNaN(v)) jupyter.cpuLimit += str.endsWith('m') ? v / 1000 : v;
+              }
+              const memStr = record.memory_limit || record.memory_request;
+              if (memStr && (isNewUser || jupyter.memLimitGb === 0)) {
+                const str = String(memStr).trim();
+                const num = parseFloat(str);
+                if (!isNaN(num)) {
+                  if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
+                  else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
+                  else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
+                  else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
                 }
-                const memStr = record.memory_limit || record.memory_request;
-                if (memStr) {
-                  const str = String(memStr).trim();
-                  const num = parseFloat(str);
-                  if (!isNaN(num)) {
-                    if (str.endsWith('Gi') || str.endsWith('G')) jupyter.memLimitGb += num;
-                    else if (str.endsWith('Mi') || str.endsWith('M')) jupyter.memLimitGb += num / 1024;
-                    else if (str.endsWith('Ki') || str.endsWith('K')) jupyter.memLimitGb += num / (1024 * 1024);
-                    else jupyter.memLimitGb += num / (1024 * 1024 * 1024);
-                  }
-                }
-                if (record.gpu_limit) {
-                  const g = parseInt(String(record.gpu_limit), 10);
-                  if (!isNaN(g)) jupyter.gpus += g;
-                }
+              }
+              if (record.gpu_limit && (isNewUser || jupyter.gpus === 0)) {
+                const g = parseInt(String(record.gpu_limit), 10);
+                if (!isNaN(g)) jupyter.gpus += g;
               }
 
               if (record.cpu_usage_cores) {
-                jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
+                jupyter.cpuUsage = Number(record.cpu_usage_cores || 0);
               }
               if (record.memory_usage_bytes) {
-                jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
+                jupyter.memUsageGb = Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
               }
             }
           }
@@ -1021,6 +1049,9 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
     offsets.push(offset);
   }
 
+  let dayResults = [];
+  const allCollectionsMap = {};
+
   if (s3Client && bucket && parquet && parquet.ParquetReader) {
     const readAnalyticsDay = async (offset) => {
       const targetDate = new Date(now - offset * ONE_DAY_MS);
@@ -1047,11 +1078,23 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
         const byAppType = {};
         const stac = {
           searches: 0,
+          collectionItems: 0,
+          singleItem: 0,
+          collectionMetadata: 0,
+          collectionsList: 0,
+          other: 0,
+          status2xx: 0,
+          status3xx: 0,
+          status4xx: 0,
+          status5xx: 0,
           creates: 0,
           updates: 0,
           deletes: 0,
           totalMutations: 0,
-          collections: {}
+          collections: {},
+          methods: {},
+          paths: {},
+          errors: {}
         };
         const titiler = { renders: 0, layers: {} };
         const tipg = { queries: 0, collections: {} };
@@ -1063,6 +1106,11 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             continue;
           }
 
+          // Ignore legacy extrapolated Prometheus router records to ensure 100% factual log counts
+          if (record.event_category === 'ingress_traffic') {
+            continue;
+          }
+
           const count = Number(record.request_count || 0);
           dayTotal += count;
 
@@ -1070,15 +1118,54 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
           byAppType[app] = (byAppType[app] || 0) + count;
 
           if (app === 'eoapi-stac') {
-            if (record.event_category === 'collection_access') {
-              const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
-              stac.collections[colName] = (stac.collections[colName] || 0) + count;
+            const ep = record.endpoint || '';
+            const m = record.method || 'GET';
+            const code = Number(record.status_code || 200);
 
-              if (record.method === 'POST' || record.event_action === 'POST') stac.creates += count;
-              else if (record.method === 'PUT' || record.method === 'PATCH' || record.event_action === 'PUT') stac.updates += count;
-              else if (record.method === 'DELETE' || record.event_action === 'DELETE') stac.deletes += count;
-            } else if (record.event_category === 'search' || (record.endpoint && record.endpoint.includes('/search'))) {
+            // Classification by endpoint type
+            if (record.event_category === 'search' || ep.includes('/search')) {
               stac.searches += count;
+            } else if (ep.includes('/items/') || ep.includes('/queryables')) {
+              stac.singleItem += count;
+            } else if (ep.includes('/items')) {
+              stac.collectionItems += count;
+            } else if (ep.endsWith('/collections') || ep === '/collections') {
+              stac.collectionsList += count;
+            } else if (record.event_category === 'collection_access') {
+              stac.collectionMetadata += count;
+            } else {
+              stac.other += count;
+            }
+
+            // Classification by status class
+            if (code >= 200 && code < 300) stac.status2xx += count;
+            else if (code >= 300 && code < 400) stac.status3xx += count;
+            else if (code >= 400 && code < 500) stac.status4xx += count;
+            else if (code >= 500) stac.status5xx += count;
+
+            // Methods
+            stac.methods[m] = (stac.methods[m] || 0) + count;
+
+            // Paths
+            const pKey = `${m} ${ep}`;
+            stac.paths[pKey] = (stac.paths[pKey] || 0) + count;
+
+            // Errors
+            if (code >= 400) {
+              const errKey = `${code} ${m} ${ep}`;
+              stac.errors[errKey] = (stac.errors[errKey] || 0) + count;
+            }
+
+            // Collection attribution
+            if (record.event_category === 'collection_access' || ep.includes('/collections/')) {
+              const colName = record.event_name || ep.replace(/^\/(?:(?:api\/)?stac\/)?collections\//, '').split('/')[0];
+              if (colName && colName !== 'default') {
+                stac.collections[colName] = (stac.collections[colName] || 0) + count;
+              }
+
+              if (m === 'POST' || record.event_action === 'POST') stac.creates += count;
+              else if (m === 'PUT' || m === 'PATCH' || record.event_action === 'PUT') stac.updates += count;
+              else if (m === 'DELETE' || record.event_action === 'DELETE') stac.deletes += count;
             }
           } else if (app === 'eoapi-titiler') {
             titiler.renders += count;
@@ -1255,11 +1342,10 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
       }
     };
 
-    const dayResults = await Promise.all(offsets.map(readAnalyticsDay));
+    dayResults = await Promise.all(offsets.map(readAnalyticsDay));
     trends.dailyHistory = dayResults.filter(d => d.source === 'parquet' || d.source === 'live');
 
     // Build chronological timelines and aggregate file browser downloads
-    const allCollectionsMap = {};
     const allFilesMap = {};
     const allMatomoPagesMap = {};
     const allMatomoEventsMap = {};
@@ -1355,6 +1441,93 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
         .slice(0, 10)
         .map(([category, count]) => ({ category, count }))
     };
+  }
+
+  // Extract Grafana-aligned STAC access analytics:
+  // In 30d mode: construct directly from 30d Parquet records in S3 (instant & zero Loki load)
+  // In 24h mode: query Loki directly with strict 5s timeout and small batches
+  if (timeRange === '30d') {
+    let totalReq = 0;
+    let s4xx = 0;
+    let s5xx = 0;
+    let searches = 0;
+    const allMethods = {};
+    const allPaths = {};
+    const allErrors = {};
+
+    for (const d of dayResults) {
+      if (d.stac) {
+        totalReq += (d.stac.status2xx || 0) + (d.stac.status3xx || 0) + (d.stac.status4xx || 0) + (d.stac.status5xx || 0);
+        s4xx += d.stac.status4xx || 0;
+        s5xx += d.stac.status5xx || 0;
+        searches += d.stac.searches || 0;
+
+        for (const [m, c] of Object.entries(d.stac.methods || {})) {
+          allMethods[m] = (allMethods[m] || 0) + c;
+        }
+        for (const [p, c] of Object.entries(d.stac.paths || {})) {
+          allPaths[p] = (allPaths[p] || 0) + c;
+        }
+        for (const [e, c] of Object.entries(d.stac.errors || {})) {
+          allErrors[e] = (allErrors[e] || 0) + c;
+        }
+      }
+    }
+
+    trends.stacAnalytics = {
+      overview: {
+        totalRequests: totalReq,
+        avgReqPerMin: Number((totalReq / 43200).toFixed(2)),
+        uniqueClients: Object.keys(allCollectionsMap).length,
+        searchRequests: searches,
+        clientErrors4xx: s4xx,
+        serverErrors5xx: s5xx
+      },
+      timeseries: dayResults.map(d => ({
+        time: d.label,
+        timestamp: d.timestamp,
+        search: d.stac?.searches || 0,
+        collectionItems: d.stac?.collectionItems || 0,
+        singleItem: d.stac?.singleItem || 0,
+        collectionMetadata: d.stac?.collectionMetadata || 0,
+        collectionsList: d.stac?.collectionsList || 0,
+        other: d.stac?.other || 0,
+        status2xx: d.stac?.status2xx || 0,
+        status3xx: d.stac?.status3xx || 0,
+        status4xx: d.stac?.status4xx || 0,
+        status5xx: d.stac?.status5xx || 0
+      })),
+      topCollections: Object.entries(allCollectionsMap)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 10)
+        .map(([collection, requests]) => ({ collection, requests })),
+      topClients: [],
+      httpMethods: Object.entries(allMethods)
+        .sort((a, b) => b[1] - a[1])
+        .map(([method, count]) => ({ method, count })),
+      topPaths: Object.entries(allPaths)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 15)
+        .map(([key, requests]) => {
+          const [m, ...pParts] = key.split(' ');
+          return { method: m, path: pParts.join(' '), requests };
+        }),
+      errors: Object.entries(allErrors)
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 15)
+        .map(([key, requests]) => {
+          const [code, m, ...pParts] = key.split(' ');
+          return { status: parseInt(code, 10) || 500, method: m, path: pParts.join(' '), requests };
+        })
+    };
+  } else {
+    if (typeof eoapiPlugin.getStacAccessStats === 'function') {
+      try {
+        trends.stacAnalytics = await eoapiPlugin.getStacAccessStats(targetNs, '24h');
+      } catch (err) {
+        console.warn('[ANALYTICS] Failed to fetch 24h STAC stats from Loki:', err.message);
+      }
+    }
   }
 
   return trends;

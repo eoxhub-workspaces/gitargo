@@ -41,6 +41,7 @@ import {
   YAxis,
   CartesianGrid,
   Tooltip,
+  Legend,
   ResponsiveContainer
 } from "recharts";
 
@@ -78,6 +79,7 @@ const simplifyPodName = (podName: string) => {
   if (!podName || podName === "unknown") return "";
   let s = podName.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, "");
   s = s.replace(/-[a-z0-9]{5}$/i, "");
+  s = s.replace(/^eoapi-(?:ro|rw)-/i, "eoapi-");
   return s || podName;
 };
 
@@ -1214,6 +1216,10 @@ export const OperationsView: React.FC = () => {
                     content={({ active, payload, label }) => {
                       if (!active || !payload || !payload.length) return null;
                       const pt = payload[0]?.payload;
+                      const cpuUsageText = pt.cpuUsage && pt.cpuUsage > 0 ? `${pt.cpuUsage.toFixed(2)} cores` : "0.00 cores";
+                      const cpuLimitText = pt.cpuLimit && pt.cpuLimit > 0 ? `${pt.cpuLimit.toFixed(1)} cores` : "N/A";
+                      const memUsageText = pt.memUsageGb && pt.memUsageGb > 0 ? `${pt.memUsageGb.toFixed(2)} GB` : "0.00 GB";
+                      const memLimitText = pt.memLimitGb && pt.memLimitGb > 0 ? `${pt.memLimitGb.toFixed(1)} GB` : "N/A";
                       return (
                         <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1">
                           <p className="font-bold text-gray-900 border-b border-gray-100 pb-1">{label} ({pt.date})</p>
@@ -1224,13 +1230,13 @@ export const OperationsView: React.FC = () => {
                           <div className="flex justify-between space-x-3 text-blue-700">
                             <span>CPU (Usage / Limit):</span>
                             <span className="font-bold">
-                              {(pt.cpuUsage ?? 0).toFixed(2)} / {(pt.cpuLimit ?? 0).toFixed(1)} cores
+                              {cpuUsageText} / {cpuLimitText}
                             </span>
                           </div>
                           <div className="flex justify-between space-x-3 text-purple-700">
                             <span>RAM (Usage / Limit):</span>
                             <span className="font-bold">
-                              {(pt.memUsageGb ?? 0).toFixed(2)} / {(pt.memLimitGb ?? 0).toFixed(1)} GB
+                              {memUsageText} / {memLimitText}
                             </span>
                           </div>
                           {pt.gpus > 0 && (
@@ -1247,6 +1253,7 @@ export const OperationsView: React.FC = () => {
                       );
                     }}
                   />
+                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />
                   {jupyterMetricMode === "sessions" && (
                     <Bar dataKey="sessions" name="Sessions" fill="#6366f1" radius={[4, 4, 0, 0]} />
                   )}
@@ -1309,7 +1316,14 @@ export const OperationsView: React.FC = () => {
                         <div className="font-medium text-gray-900 truncate max-w-[220px]" title={item.pod}>
                           {simplifyPodName(item.pod)}
                         </div>
-                        <div className="text-xs text-gray-400 font-mono">{item.container}</div>
+                        <div className="text-xs text-gray-400 font-mono flex items-center gap-1.5 mt-0.5">
+                          {/eoapi-(?:ro|rw)-/i.test(item.pod) && (
+                            <span className="text-[10px] bg-slate-100 text-slate-600 px-1 rounded font-medium">
+                              {item.pod.includes("-ro-") ? "read-only" : "read-write"}
+                            </span>
+                          )}
+                          <span>{item.container}</span>
+                        </div>
                       </td>
                       <td className="px-4 py-3">
                         {item.image_version && item.image_version !== "unknown" ? (
@@ -1600,7 +1614,14 @@ export const OperationsView: React.FC = () => {
                 <tbody className="divide-y divide-gray-200 bg-white">
                   {items.map((item, idx) => (
                     <tr key={idx} className="hover:bg-gray-50">
-                      <td className="px-3 py-2 font-medium text-gray-800">{simplifyPodName(item.pod)}</td>
+                      <td className="px-3 py-2 font-medium text-gray-800">
+                        <div>{simplifyPodName(item.pod)}</div>
+                        {/eoapi-(?:ro|rw)-/i.test(item.pod) && (
+                          <div className="text-[10px] text-gray-400 font-mono">
+                            {item.pod.includes("-ro-") ? "read-only instance" : "read-write instance"}
+                          </div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 text-gray-600">{item.cpu_usage_cores.toFixed(2)}</td>
                       <td className="px-3 py-2 text-gray-600">{formatBytes(item.memory_usage_bytes)}</td>
                     </tr>

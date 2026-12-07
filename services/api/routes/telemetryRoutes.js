@@ -10,6 +10,11 @@ const {
   getAnalyticsTrends
 } = require('../lib/telemetryArchiver');
 const { generateQuarterlyReport, generateAnalyticsQuarterlyReport } = require('../lib/reportGenerator');
+const eoapiPlugin = require('../lib/plugins/eoapiPlugin');
+
+const analyticsResponseCache = new Map();
+const operationsResponseCache = new Map();
+const ROUTE_CACHE_TTL_MS = 60000; // 60 seconds
 
 function createTelemetryRouter(ctx = {}) {
   const router = express.Router();
@@ -23,6 +28,13 @@ function createTelemetryRouter(ctx = {}) {
     try {
       const namespace = req.query.namespace || process.env.ARGO_NAMESPACE || 'default';
       const timeRange = req.query.range || req.query.timeRange || '24h';
+      const cacheKey = `${namespace}:${timeRange}`;
+      const now = Date.now();
+      const cached = operationsResponseCache.get(cacheKey);
+
+      if (cached && now - cached.timestamp < ROUTE_CACHE_TTL_MS) {
+        return res.json(cached.data);
+      }
 
       const records = await extractOperationsMetrics(namespace, {
         coreV1Api,
@@ -96,7 +108,7 @@ function createTelemetryRouter(ctx = {}) {
         memoryUsageBytes: records.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0)
       };
 
-      res.json({
+      const responseData = {
         summary,
         items: records,
         certificates,
@@ -107,7 +119,10 @@ function createTelemetryRouter(ctx = {}) {
           bucket: bucket || null
         },
         timestamp: new Date().toISOString()
-      });
+      };
+
+      operationsResponseCache.set(cacheKey, { data: responseData, timestamp: now });
+      res.json(responseData);
     } catch (err) {
       console.error('[TELEMETRY] Failed to fetch operations metrics:', err.message);
       res.status(500).json({ error: 'Failed to fetch operations telemetry: ' + err.message });
@@ -121,13 +136,23 @@ function createTelemetryRouter(ctx = {}) {
   router.get('/analytics', async (req, res) => {
     try {
       const namespace = req.query.namespace || process.env.ARGO_NAMESPACE || 'default';
-      const records = await extractAnalyticsMetrics(namespace, {
-        coreV1Api,
-        customObjectsApi
-      });
+      const timeRange = req.query.range || req.query.timeRange || '24h';
+      const cacheKey = `${namespace}:${timeRange}`;
+      const now = Date.now();
+      const cached = analyticsResponseCache.get(cacheKey);
+
+      if (cached && now - cached.timestamp < ROUTE_CACHE_TTL_MS) {
+        return res.json(cached.data);
+      }
 
       const s3Client = getTelemetryS3Client();
       const bucket = getTelemetryBucket();
+
+      // Run live extraction and trends concurrently for fast responses
+      const [records, trends] = await Promise.all([
+        extractAnalyticsMetrics(namespace, { coreV1Api, customObjectsApi }),
+        getAnalyticsTrends(namespace, timeRange)
+      ]);
 
       // Group metrics by application type
       const byAppType = {};
@@ -148,22 +173,68 @@ function createTelemetryRouter(ctx = {}) {
         byAppType[r.app_type].endpoints[ep] = (byAppType[r.app_type].endpoints[ep] || 0) + (r.request_count || 0);
       }
 
-      const trends = await getAnalyticsTrends(namespace, '30d', records);
+      // Check deployed service status in the namespace via Kubernetes API
+      const deployedServices = {
+        stac: false,
+        titiler: false,
+        tipg: false,
+        matomo: false,
+        workspaceUi: false,
+        eoapi: false
+      };
 
-      res.json({
+      if (coreV1Api && typeof coreV1Api.listNamespacedPod === 'function') {
+        try {
+          let podsRes = null;
+          try {
+            podsRes = await coreV1Api.listNamespacedPod({ namespace });
+          } catch (err1) {
+            podsRes = await coreV1Api.listNamespacedPod(namespace);
+          }
+          const podItems = podsRes?.body?.items || podsRes?.items || [];
+          for (const p of podItems) {
+            const name = (p.metadata?.name || '').toLowerCase();
+            const labels = p.metadata?.labels || {};
+            const labelStr = JSON.stringify(labels).toLowerCase();
+            const phase = p.status?.phase;
+
+            if (phase === 'Running' || phase === 'Pending') {
+              if (name.includes('stac') || labelStr.includes('stac')) deployedServices.stac = true;
+              if (name.includes('titiler') || name.includes('raster') || labelStr.includes('titiler') || labelStr.includes('raster')) deployedServices.titiler = true;
+              if (name.includes('tipg') || name.includes('vector') || labelStr.includes('tipg') || labelStr.includes('vector')) deployedServices.tipg = true;
+              if (name.includes('matomo') || labelStr.includes('matomo')) deployedServices.matomo = true;
+              if (name.includes('workspace-ui') || labelStr.includes('workspace-ui')) deployedServices.workspaceUi = true;
+
+              // If pod is named eoapi- but not specifically titiler or tipg, mark stac
+              if (name.includes('eoapi') && !name.includes('titiler') && !name.includes('raster') && !name.includes('tipg') && !name.includes('vector')) {
+                deployedServices.stac = true;
+              }
+            }
+          }
+          deployedServices.eoapi = Boolean(deployedServices.stac || deployedServices.titiler || deployedServices.tipg);
+        } catch (e) {
+          console.warn('[TELEMETRY] Failed to inspect pod deployment status in namespace:', namespace, e.message);
+        }
+      }
+
+      const responseData = {
         summary: {
           totalRequests,
           activeApps: Object.keys(byAppType).length,
           byAppType
         },
         items: records,
+        deployedServices,
         trends,
         coldStorage: {
           enabled: Boolean(s3Client && bucket),
           bucket: bucket || null
         },
         timestamp: new Date().toISOString()
-      });
+      };
+
+      analyticsResponseCache.set(cacheKey, { data: responseData, timestamp: now });
+      res.json(responseData);
     } catch (err) {
       console.error('[TELEMETRY] Failed to fetch analytics metrics:', err.message);
       res.status(500).json({ error: 'Failed to fetch analytics telemetry: ' + err.message });
@@ -207,7 +278,7 @@ function createTelemetryRouter(ctx = {}) {
         byAppType
       };
 
-      const reportResult = generateAnalyticsQuarterlyReport({
+      const reportResult = await generateAnalyticsQuarterlyReport({
         namespace,
         quarter,
         summary,
@@ -256,6 +327,12 @@ function createTelemetryRouter(ctx = {}) {
    */
   router.post('/cold-storage/clear', async (req, res) => {
     try {
+      analyticsResponseCache.clear();
+      operationsResponseCache.clear();
+      if (typeof eoapiPlugin.clearStacStatsCache === 'function') {
+        eoapiPlugin.clearStacStatsCache();
+      }
+
       const type = req.body?.type || 'all';
       const rearchive = req.body?.rearchive !== false;
       const backfillDays = parseInt(req.body?.backfillDays || process.env.TELEMETRY_BACKFILL_DAYS || '30', 10);
@@ -313,7 +390,7 @@ function createTelemetryRouter(ctx = {}) {
         memoryUsageBytes: records.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0)
       };
 
-      const reportResult = generateQuarterlyReport({
+      const reportResult = await generateQuarterlyReport({
         namespace,
         quarter,
         summary,

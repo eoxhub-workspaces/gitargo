@@ -113,9 +113,14 @@ function extractRouterServiceName(rawRouter, targetNamespace = null) {
     s = s.slice(targetNamespace.length + 1);
   }
 
-  if (s.includes('raster')) return 'eoapi-titiler';
-  if (s.includes('vector')) return 'eoapi-tipg';
-  if (s.includes('eoapi')) return 'eoapi-stac';
+  // Normalize eoapi-ro- and eoapi-rw- to eoapi-
+  s = s.replace(/^eoapi-(?:ro|rw)-/i, 'eoapi-');
+
+  if (s.includes('raster') || s.includes('titiler')) return 'eoapi-titiler';
+  if (s.includes('vector') || s.includes('tipg')) return 'eoapi-tipg';
+  if (s.includes('browser')) return 'eoapi-browser';
+  if (s.includes('doc-server') || s.includes('docs')) return 'eoapi-doc-server';
+  if (s.includes('stac') || s.includes('eoapi')) return 'eoapi-stac';
   if (s.includes('jupyterhub') || s.includes('jupyter')) return 'jupyterhub';
   if (s.includes('argo-workflows') || s.includes('argo')) return 'argo-workflows';
   if (s.includes('vault')) return 'vault';

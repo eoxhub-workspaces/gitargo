@@ -51,7 +51,7 @@ test('deleteHistoricTelemetry deletes all objects under prefix and triggers re-a
   assert.ok(deletedKeys.includes('telemetry/operations/year=2026/month=11/day=30/operations.parquet'));
 });
 
-test('generateQuarterlyReport generates comprehensive markdown and metadata', () => {
+test('generateQuarterlyReport generates comprehensive markdown and metadata', async () => {
   const sampleData = {
     namespace: 'test-ws',
     quarter: 'Q4 2026',
@@ -98,7 +98,7 @@ test('generateQuarterlyReport generates comprehensive markdown and metadata', ()
     }
   };
 
-  const report = generateQuarterlyReport(sampleData);
+  const report = await generateQuarterlyReport(sampleData);
   assert.ok(report.markdown);
   assert.strictEqual(report.metadata.quarter, 'Q4 2026');
   assert.strictEqual(report.metadata.namespace, 'test-ws');

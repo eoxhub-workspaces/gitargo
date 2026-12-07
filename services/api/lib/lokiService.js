@@ -80,6 +80,31 @@ async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = DE
 }
 
 /**
+ * Queries Loki instant query endpoint (/loki/api/v1/query).
+ */
+async function queryLokiInstant(query, timeMs = Date.now(), timeoutMs = DEFAULT_LOKI_TIMEOUT) {
+  const baseURL = await discoverLokiUrl();
+  try {
+    const params = {
+      query,
+      time: `${BigInt(Math.floor(timeMs)) * 1000000n}`
+    };
+    const response = await axios.get(`${baseURL}/loki/api/v1/query`, {
+      params,
+      headers: getLokiHeaders(),
+      timeout: timeoutMs
+    });
+    if (response.data && response.data.status === 'success') {
+      return response.data.data;
+    }
+    return null;
+  } catch (err) {
+    console.debug(`[LOKI] Instant query failed for "${query}":`, err.message);
+    return null;
+  }
+}
+
+/**
  * Queries Loki query_range endpoint for raw log stream entries (resultType: streams).
  */
 async function queryLokiLogs(query, startMs, endMs, limit = 5000, timeoutMs = DEFAULT_LOKI_TIMEOUT) {
@@ -114,8 +139,14 @@ function simplifyPodName(podName) {
   let simplified = podName.replace(/-[a-f0-9]{8,10}-[a-z0-9]{4,6}$/i, '');
   // Strip statefulset/job random suffix: -[a-z0-9]{5}$
   simplified = simplified.replace(/-[a-z0-9]{5}$/i, '');
+  // Normalize eoapi-ro- and eoapi-rw- to eoapi-
+  simplified = simplified.replace(/^eoapi-(?:ro|rw)-/i, 'eoapi-');
   return simplified || podName;
 }
+
+const errorTrendsCache = new Map();
+const podLogErrorsCache = new Map();
+const LOKI_CACHE_TTL_MS = 90000; // 90 seconds
 
 /**
  * Extracts chronological log error count over 24 hours (hourly) or 30 days (daily) for a namespace, grouped by workload/pod.
@@ -124,18 +155,32 @@ function simplifyPodName(podName) {
  * @returns {Promise<{ points: Array<Object>, pods: Array<string> }>}
  */
 async function getLokiErrorTrends(namespace, timeRange = '24h') {
+  const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
+  const cacheKey = `${targetNs}:${timeRange}`;
+  const now = Date.now();
+  const cached = errorTrendsCache.get(cacheKey);
+
+  if (cached && (now - cached.timestamp < LOKI_CACHE_TTL_MS)) {
+    return cached.data;
+  }
+
   const isDaily = timeRange === '30d' || timeRange === 'daily';
   const totalHours = isDaily ? 30 * 24 : 24;
   const step = isDaily ? '24h' : '1h';
   const countWindow = isDaily ? '24h' : '1h';
-  const timeoutMs = isDaily ? Math.max(DEFAULT_LOKI_TIMEOUT, 30000) : 15000;
+  const timeoutMs = 5000; // Strict 5s timeout to prevent overwhelming Loki
 
-  const now = Date.now();
   const startMs = now - totalHours * 3600 * 1000;
-  const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
-  const query = `sum by (pod) (count_over_time({namespace="${targetNs}"} |~ "(?i)error|exception|fail|fatal"[${countWindow}]))`;
+  // Refined regex targeting true error severity without matching noisy 'fail' strings in metadata
+  const query = `sum by (pod) (count_over_time({namespace="${targetNs}"} |~ "(?i)error|exception|fatal"[${countWindow}]))`;
 
-  const data = await queryLokiRange(query, startMs, now, step, timeoutMs);
+  let data = null;
+  try {
+    data = await queryLokiRange(query, startMs, now, step, timeoutMs);
+  } catch (err) {
+    if (cached) return cached.data;
+  }
+
   const pointsMap = {};
   const podTotals = {};
 
@@ -206,51 +251,63 @@ async function getLokiErrorTrends(namespace, timeRange = '24h') {
     .filter(name => podTotals[name] > 0)
     .sort((a, b) => podTotals[b] - podTotals[a]);
 
-  return {
+  const result = {
     points,
     pods: activePodsWithErrors
   };
+
+  errorTrendsCache.set(cacheKey, { data: result, timestamp: now });
+  return result;
 }
 
 /**
  * Queries Loki for total log error counts grouped by pod for a 24-hour window ending at targetTimeMs.
- * Used during daily cold Parquet archiving so exact error counts are persisted into Parquet files.
+ * Evaluates as an instant query at targetTimeMs rather than a heavy range scan.
  * @param {string} namespace
  * @param {number} targetTimeMs - timestamp in ms ending the 24h window
  * @returns {Promise<Record<string, number>>} - map of podName -> errorCount
  */
 async function getPodLogErrorsForDay(namespace, targetTimeMs) {
   const targetNs = namespace || process.env.ARGO_NAMESPACE || 'default';
-  const startMs = targetTimeMs - 24 * 3600 * 1000;
-  const query = `sum by (pod) (count_over_time({namespace="${targetNs}"} |~ "(?i)error|exception|fail|fatal"[24h]))`;
+  const now = Date.now();
+  const cacheKey = `${targetNs}:${Math.floor(targetTimeMs / 60000)}`;
+  const cached = podLogErrorsCache.get(cacheKey);
+
+  if (cached && (now - cached.timestamp < LOKI_CACHE_TTL_MS)) {
+    return cached.data;
+  }
+
+  // Use queryLokiInstant: evaluates [24h] only once at targetTimeMs instead of range scanning
+  const query = `sum by (pod) (count_over_time({namespace="${targetNs}"} |~ "(?i)error|exception|fatal"[24h]))`;
+  const isHistorical = (Date.now() - targetTimeMs) > 48 * 3600 * 1000;
+  const LOKI_ERROR_TIMEOUT = isHistorical ? 2000 : 5000;
 
   try {
-    const data = await queryLokiRange(query, startMs, targetTimeMs, '24h', DEFAULT_LOKI_TIMEOUT);
+    const data = await queryLokiInstant(query, targetTimeMs, LOKI_ERROR_TIMEOUT);
     const result = {};
     if (data?.result && Array.isArray(data.result)) {
       for (const stream of data.result) {
         const rawPod = stream.metric?.pod;
         if (!rawPod || rawPod === 'unknown') continue;
-        if (Array.isArray(stream.values)) {
-          for (const [secTs, countStr] of stream.values) {
-            const count = parseInt(countStr, 10) || 0;
-            if (count > 0) {
-              result[rawPod] = (result[rawPod] || 0) + count;
-            }
-          }
+        const valStr = stream.value?.[1];
+        const count = parseInt(valStr, 10) || 0;
+        if (count > 0) {
+          result[rawPod] = count;
         }
       }
     }
+    podLogErrorsCache.set(cacheKey, { data: result, timestamp: now });
     return result;
   } catch (err) {
-    console.debug(`[LOKI] Failed to query daily log errors for ${new Date(targetTimeMs).toISOString().slice(0, 10)}:`, err.message);
-    return {};
+    console.debug(`[LOKI] Daily log error query skipped or timed out:`, err.message);
+    return cached ? cached.data : {};
   }
 }
 
 module.exports = {
   discoverLokiUrl,
   queryLokiRange,
+  queryLokiInstant,
   queryLokiLogs,
   simplifyPodName,
   getLokiErrorTrends,
