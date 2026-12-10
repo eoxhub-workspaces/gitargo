@@ -203,6 +203,18 @@ export interface OperationsTelemetryResponse {
       workloads: string[];
     };
     dailyHistory: OperationsDailyHistoryItem[];
+    dailyLogErrors?: {
+      points: Array<{ time: string; date?: string; timestamp: number; totalErrors: number; [pod: string]: any }>;
+      pods: string[];
+    };
+    dailyLatency?: {
+      points: Array<{ time: string; date?: string; timestamp: number; avgLatency: number; [service: string]: any }>;
+      services: string[];
+    };
+    dailyEgress?: {
+      points: Array<{ time: string; date?: string; timestamp: number; totalEgressBytes: number; [workload: string]: any }>;
+      workloads: string[];
+    };
     jupyterSessions?: {
       points: Array<{
         time: string;
@@ -306,6 +318,10 @@ export interface AnalyticsDailyHistoryItem {
     updates: number;
     deletes: number;
     totalMutations: number;
+    collectionItems?: number;
+    singleItem?: number;
+    collectionMetadata?: number;
+    collectionsList?: number;
     collections: Record<string, number>;
   };
   titiler?: {

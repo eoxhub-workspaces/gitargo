@@ -744,110 +744,95 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
     };
   }
 
-  // 2. If daily / 30-day mode:
-  // Data is retrieved EXCLUSIVELY from long-term cold Parquet storage, NOT from live Loki logs!
+  // 2. Multi-day Historical Daily Datasets from cold Parquet storage
+  const activeDailyPodsSet = new Set();
+  const activeDailyLatencyServicesSet = new Set();
+  const dailyErrorPoints = [];
+  const dailyLatencyPoints = [];
+
+  for (let offset = days - 1; offset >= 0; offset--) {
+    const targetDate = new Date(now - offset * ONE_DAY_MS);
+    const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const dayResult = dayResults.find(d => d.label === dayLabel);
+
+    const point = {
+      time: dayLabel,
+      date: dayResult?.date || targetDate.toISOString().slice(0, 10),
+      timestamp: targetDate.getTime(),
+      totalErrors: dayResult?.errorCount || 0
+    };
+
+    const latPoint = {
+      time: dayLabel,
+      date: dayResult?.date || targetDate.toISOString().slice(0, 10),
+      timestamp: targetDate.getTime(),
+      avgLatency: dayResult?.avgResponseTimeMs || 0
+    };
+
+    if (dayResult?.podErrors && Object.keys(dayResult.podErrors).length > 0) {
+      for (const [podName, count] of Object.entries(dayResult.podErrors)) {
+        if (!podName || podName === 'unknown') continue;
+        point[podName] = count;
+        activeDailyPodsSet.add(podName);
+      }
+    }
+
+    if (dayResult?.podLatencies && Object.keys(dayResult.podLatencies).length > 0) {
+      for (const [sName, sLat] of Object.entries(dayResult.podLatencies)) {
+        if (!sName || sName === 'unknown') continue;
+        latPoint[sName] = sLat;
+        activeDailyLatencyServicesSet.add(sName);
+      }
+    }
+
+    dailyErrorPoints.push(point);
+    dailyLatencyPoints.push(latPoint);
+  }
+
+  const activeDailyEgressServicesSet = new Set();
+  const dailyEgressPoints = [];
+  for (let offset = days - 1; offset >= 0; offset--) {
+    const targetDate = new Date(now - offset * ONE_DAY_MS);
+    const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const dayResult = dayResults.find(d => d.label === dayLabel);
+
+    const ePoint = {
+      time: dayLabel,
+      date: dayResult?.date || targetDate.toISOString().slice(0, 10),
+      timestamp: targetDate.getTime(),
+      totalEgressBytes: dayResult?.totalEgressBytes || 0
+    };
+
+    if (dayResult?.podEgress && Object.keys(dayResult.podEgress).length > 0) {
+      for (const [wName, bytes] of Object.entries(dayResult.podEgress)) {
+        if (!wName || wName === 'unknown') continue;
+        ePoint[wName] = bytes;
+        activeDailyEgressServicesSet.add(wName);
+      }
+    }
+    dailyEgressPoints.push(ePoint);
+  }
+
+  trends.dailyLogErrors = {
+    points: dailyErrorPoints,
+    pods: Array.from(activeDailyPodsSet).filter(p => p && p !== 'unknown')
+  };
+
+  trends.dailyLatency = {
+    points: dailyLatencyPoints,
+    services: Array.from(activeDailyLatencyServicesSet)
+  };
+
+  trends.dailyEgress = {
+    points: dailyEgressPoints,
+    workloads: Array.from(activeDailyEgressServicesSet)
+  };
+
+  // If daily / 30-day mode requested as default, map daily to primary trends:
   if (isDaily) {
-    const activePodsSet = new Set();
-    const activeLatencyServicesSet = new Set();
-    const points = [];
-    const latencyPoints = [];
-
-    for (let offset = days - 1; offset >= 0; offset--) {
-      const targetDate = new Date(now - offset * ONE_DAY_MS);
-      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
-      const dayResult = dayResults.find(d => d.label === dayLabel);
-
-      const point = {
-        time: dayLabel,
-        timestamp: targetDate.getTime(),
-        totalErrors: dayResult?.errorCount || 0
-      };
-
-      const latPoint = {
-        time: dayLabel,
-        timestamp: targetDate.getTime(),
-        avgLatency: dayResult?.avgResponseTimeMs || 0
-      };
-
-      if (dayResult?.podErrors && Object.keys(dayResult.podErrors).length > 0) {
-        for (const [podName, count] of Object.entries(dayResult.podErrors)) {
-          if (!podName || podName === 'unknown') continue;
-          point[podName] = count;
-          activePodsSet.add(podName);
-        }
-      }
-
-      if (dayResult?.podLatencies && Object.keys(dayResult.podLatencies).length > 0) {
-        for (const [sName, sLat] of Object.entries(dayResult.podLatencies)) {
-          if (!sName || sName === 'unknown') continue;
-          latPoint[sName] = sLat;
-          activeLatencyServicesSet.add(sName);
-        }
-      }
-
-      // For today (offset 0), if cold storage has not yet archived today's final data,
-      // augment with today's live error count so far from Loki's recent 24h window
-      if (offset === 0 && point.totalErrors === 0) {
-        try {
-          const liveHourly = await getLokiErrorTrends(targetNs, '24h');
-          const todayLiveErrors = liveHourly.points.reduce((sum, p) => sum + (p.totalErrors || 0), 0);
-          if (todayLiveErrors > 0) {
-            point.totalErrors = todayLiveErrors;
-            for (const pod of liveHourly.pods) {
-              if (!pod || pod === 'unknown') continue;
-              const podSum = liveHourly.points.reduce((sum, p) => sum + (p[pod] || 0), 0);
-              if (podSum > 0) {
-                point[pod] = podSum;
-                activePodsSet.add(pod);
-              }
-            }
-          }
-        } catch (e) {
-          // live augmentation optional
-        }
-      }
-
-      points.push(point);
-      latencyPoints.push(latPoint);
-    }
-
-    trends.hourlyLogErrors = {
-      points,
-      pods: Array.from(activePodsSet).filter(p => p && p !== 'unknown')
-    };
-
-    trends.latencyTrend = {
-      points: latencyPoints,
-      services: Array.from(activeLatencyServicesSet)
-    };
-
-    const activeEgressServicesSet = new Set();
-    const egressPoints = [];
-    for (let offset = days - 1; offset >= 0; offset--) {
-      const targetDate = new Date(now - offset * ONE_DAY_MS);
-      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
-      const dayResult = dayResults.find(d => d.label === dayLabel);
-
-      const ePoint = {
-        time: dayLabel,
-        timestamp: targetDate.getTime(),
-        totalEgressBytes: dayResult?.totalEgressBytes || 0
-      };
-
-      if (dayResult?.podEgress && Object.keys(dayResult.podEgress).length > 0) {
-        for (const [wName, bytes] of Object.entries(dayResult.podEgress)) {
-          if (!wName || wName === 'unknown') continue;
-          ePoint[wName] = bytes;
-          activeEgressServicesSet.add(wName);
-        }
-      }
-      egressPoints.push(ePoint);
-    }
-
-    trends.egressTrend = {
-      points: egressPoints,
-      workloads: Array.from(activeEgressServicesSet)
-    };
+    trends.hourlyLogErrors = trends.dailyLogErrors;
+    trends.latencyTrend = trends.dailyLatency;
+    trends.egressTrend = trends.dailyEgress;
   } else {
     // 3. Past 24 Hours: query live Loki for hourly microservice error rates
     try {
@@ -1217,6 +1202,8 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
                 else if (record.method === 'DELETE') stac.deletes = Math.max(stac.deletes, count);
               } else if (record.event_category === 'search') {
                 stac.searches = Math.max(stac.searches, count);
+              } else if (record.event_category === 'catalog_browse' || record.endpoint === '/collections') {
+                stac.collectionsList = Math.max(stac.collectionsList, count);
               }
             } else if (app === 'workspace-ui') {
               const fName = record.event_name || record.endpoint || 'public';

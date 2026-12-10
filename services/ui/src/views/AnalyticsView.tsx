@@ -9,6 +9,7 @@ import {
 } from "../utils/api";
 import Spinner from "../components/global/Spinner";
 import Modal from "../components/Modal";
+import MetricChartCard from "../components/MetricChartCard";
 import toast from "react-hot-toast";
 import {
   ChartBarIcon,
@@ -28,6 +29,8 @@ import {
   ClipboardDocumentCheckIcon,
   ExclamationTriangleIcon,
   ChevronRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   FolderIcon,
   ChartPieIcon
 } from "@heroicons/react/24/outline";
@@ -96,76 +99,54 @@ export const AnalyticsView: React.FC = () => {
 
   // STAC 30-Day Evolution Modal State
   const [stacMutationsModalOpen, setStacMutationsModalOpen] = useState(false);
-  const [trendModalMetric, setTrendModalMetric] = useState<
-    "requests" | "rate" | "clients" | "searches" |
-    "titiler_renders" | "titiler_rate" | "titiler_layers" |
-    "tipg_queries" | "tipg_rate" | "tipg_collections" | null
-  >(null);
 
   // Matomo Chart Mode State
   const [matomoChartMode, setMatomoChartMode] = useState<"visits" | "pageviews" | "events">("visits");
 
-  // Collapsible state for eoAPI suite
+  // Collapsible state for eoAPI suite and individual services
   const [eoapiCollapsed, setEoapiCollapsed] = useState(false);
+  const [stacCollapsed, setStacCollapsed] = useState(false);
+  const [titilerCollapsed, setTitilerCollapsed] = useState(false);
+  const [tipgCollapsed, setTipgCollapsed] = useState(false);
+  const [fileBrowserCollapsed, setFileBrowserCollapsed] = useState(false);
+  const [matomoCollapsed, setMatomoCollapsed] = useState(false);
 
-  // Time Range States (24h vs 30d) for individual services
+  // Time Range States (24h vs 30d) - strictly decoupled per chart
   const [stacTimeRange, setStacTimeRange] = useState<"24h" | "30d">("24h");
   const [titilerTimeRange, setTitilerTimeRange] = useState<"24h" | "30d">("24h");
   const [tipgTimeRange, setTipgTimeRange] = useState<"24h" | "30d">("24h");
-  const [rangeLoading, setRangeLoading] = useState(false);
+  const [fileBrowserTimeRange, setFileBrowserTimeRange] = useState<"24h" | "30d">("30d");
+  const [matomoTimeRange, setMatomoTimeRange] = useState<"24h" | "30d">("30d");
 
-  const fetchData = useCallback(async (range = stacTimeRange) => {
+  // In-place Selected Metric States (switches chart data without modals)
+  const [stacActiveMetric, setStacActiveMetric] = useState<"requests" | "rate" | "clients" | "searches">("requests");
+  const [titilerActiveMetric, setTitilerActiveMetric] = useState<"renders" | "rate" | "layers">("renders");
+  const [tipgActiveMetric, setTipgActiveMetric] = useState<"queries" | "rate" | "collections">("queries");
+  const [fileBrowserActiveMetric, setFileBrowserActiveMetric] = useState<"downloads" | "files">("downloads");
+  const [matomoActiveMetric, setMatomoActiveMetric] = useState<"visits" | "pageviews" | "visitors" | "events">("visits");
+
+  const fetchData = useCallback(async () => {
     try {
-      const effectiveRange = (range === "30d" || titilerTimeRange === "30d" || tipgTimeRange === "30d") ? "30d" : "24h";
-      const res = await getAnalyticsTelemetry(undefined, effectiveRange);
+      const res = await getAnalyticsTelemetry(undefined, "24h");
       setData(res);
     } catch (err: any) {
       toast.error(err.message || "Failed to load analytics telemetry");
     } finally {
       setLoading(false);
     }
-  }, [stacTimeRange, titilerTimeRange, tipgTimeRange]);
+  }, []);
 
   useEffect(() => {
-    fetchData(stacTimeRange);
+    fetchData();
     const interval = setInterval(() => {
-      fetchData(stacTimeRange);
+      fetchData();
     }, 30000); // 30s auto-refresh
     return () => clearInterval(interval);
-  }, [fetchData, stacTimeRange]);
+  }, [fetchData]);
 
-  const handleStacRangeChange = async (newRange: "24h" | "30d") => {
-    if (newRange === stacTimeRange) return;
-    setStacTimeRange(newRange);
-    setRangeLoading(true);
-    try {
-      await fetchData(newRange);
-    } finally {
-      setRangeLoading(false);
-    }
-  };
-
-  const handleTitilerRangeChange = async (newRange: "24h" | "30d") => {
-    if (newRange === titilerTimeRange) return;
-    setTitilerTimeRange(newRange);
-    setRangeLoading(true);
-    try {
-      await fetchData(newRange);
-    } finally {
-      setRangeLoading(false);
-    }
-  };
-
-  const handleTipgRangeChange = async (newRange: "24h" | "30d") => {
-    if (newRange === tipgTimeRange) return;
-    setTipgTimeRange(newRange);
-    setRangeLoading(true);
-    try {
-      await fetchData(newRange);
-    } finally {
-      setRangeLoading(false);
-    }
-  };
+  const handleStacRangeChange = (newRange: "24h" | "30d") => setStacTimeRange(newRange);
+  const handleTitilerRangeChange = (newRange: "24h" | "30d") => setTitilerTimeRange(newRange);
+  const handleTipgRangeChange = (newRange: "24h" | "30d") => setTipgTimeRange(newRange);
 
   const handleConfirmClearHistoric = async () => {
     setClearingHistoric(true);
@@ -349,6 +330,39 @@ export const AnalyticsView: React.FC = () => {
   const stacTopPaths = stacAnalytics?.topPaths || [];
   const stacErrors = stacAnalytics?.errors || [];
 
+  const stac30dTotal = dailyHistory.reduce(
+    (acc, d) =>
+      acc +
+      (d.stac?.searches || 0) +
+      (d.stac?.collectionItems || 0) +
+      (d.stac?.singleItem || 0) +
+      (d.stac?.collectionMetadata || 0) +
+      (d.stac?.collectionsList || 0),
+    0
+  ) || stacOverview.totalRequests;
+
+  const stac30dSearches = dailyHistory.reduce(
+    (acc, d) => acc + (d.stac?.searches || 0),
+    0
+  ) || stacOverview.searchRequests;
+
+  const stacDailyTrendData = dailyHistory.map((d) => ({
+    time: d.label,
+    date: d.date,
+    timestamp: d.timestamp,
+    search: d.stac?.searches || 0,
+    collectionItems: d.stac?.collectionItems || 0,
+    singleItem: d.stac?.singleItem || 0,
+    collectionMetadata: d.stac?.collectionMetadata || 0,
+    collectionsList: d.stac?.collectionsList || 0,
+    total:
+      (d.stac?.searches || 0) +
+      (d.stac?.collectionItems || 0) +
+      (d.stac?.singleItem || 0) +
+      (d.stac?.collectionMetadata || 0) +
+      (d.stac?.collectionsList || 0)
+  }));
+
   // --- TiTiler (eoapi-titiler) Analytics ---
   const titilerAnalytics = data?.trends?.titilerAnalytics;
   const titilerItems = items.filter((i) => i.app_type === "eoapi-titiler");
@@ -379,6 +393,10 @@ export const AnalyticsView: React.FC = () => {
     activeLayers: topTitilerLayers.length
   };
   const titilerTimeseries = titilerAnalytics?.timeseries || [];
+  const titiler30dTotal = dailyHistory.reduce(
+    (acc, d) => acc + (d.titiler?.renders || 0),
+    0
+  ) || titilerOverview.totalRenders;
 
   // --- TiPg (eoapi-tipg) Analytics ---
   const tipgAnalytics = data?.trends?.tipgAnalytics;
@@ -410,6 +428,10 @@ export const AnalyticsView: React.FC = () => {
     activeCollections: topTipgCollections.length
   };
   const tipgTimeseries = tipgAnalytics?.timeseries || [];
+  const tipg30dTotal = dailyHistory.reduce(
+    (acc, d) => acc + (d.tipg?.queries || 0),
+    0
+  ) || tipgOverview.totalQueries;
 
   // --- Workspace UI S3 File Browser Analytics ---
   const fileBrowserItems = items.filter((i) => i.app_type === "workspace-ui");
@@ -536,9 +558,6 @@ export const AnalyticsView: React.FC = () => {
       setEoapiCollapsed(false);
     }
   }, [isEoapiSuiteActive]);
-
-  // Collapsible state for Matomo
-  const [matomoCollapsed, setMatomoCollapsed] = useState(false);
 
   useEffect(() => {
     if (!isMatomoActive) {
@@ -712,206 +731,236 @@ export const AnalyticsView: React.FC = () => {
               <span
                 className={`text-xs px-2.5 py-1 rounded font-semibold ${
                   isEoapiSuiteActive
-                    ? ((stacOverview.totalRequests || 0) + titilerRenders + tipgFeatureQueries) > 0
+                    ? ((stacOverview.totalRequests || 0) + titilerOverview.totalRenders + tipgOverview.totalQueries) > 0
                       ? "bg-emerald-100 text-emerald-800"
                       : "bg-blue-100 text-blue-800"
                     : "bg-gray-100 text-gray-600"
                 }`}
               >
                 {isEoapiSuiteActive
-                  ? ((stacOverview.totalRequests || 0) + titilerRenders + tipgFeatureQueries) > 0
+                  ? ((stacOverview.totalRequests || 0) + titilerOverview.totalRenders + tipgOverview.totalQueries) > 0
                     ? "Active Ingress"
                     : "Deployed & Online (Idle)"
                   : "Suite Inactive in Workspace"}
               </span>
-              {!isEoapiSuiteActive && (
-                <button
-                  type="button"
-                  onClick={() => setEoapiCollapsed(true)}
-                  className="text-xs text-gray-500 hover:text-gray-800 underline ml-2"
-                >
-                  Collapse
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => setEoapiCollapsed(!eoapiCollapsed)}
+                className="inline-flex items-center space-x-1 text-xs text-blue-800 hover:text-blue-900 bg-white px-2.5 py-1 rounded border border-blue-200 shadow-2xs font-medium ml-1 transition-colors"
+              >
+                <span>{eoapiCollapsed ? "Expand Suite" : "Collapse Suite"}</span>
+                {eoapiCollapsed ? <ChevronDownIcon className="h-3.5 w-3.5" /> : <ChevronUpIcon className="h-3.5 w-3.5" />}
+              </button>
             </div>
           </div>
 
-          {/* 1. STAC API (eoapi-stac) Block */}
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#004170]" />
-                <h3 className="text-sm font-bold text-gray-900">STAC Metadata Catalog (eoapi-stac)</h3>
-              </div>
-              {isStacActive && !rangeLoading && (
-                <span className="text-xs font-mono text-gray-500">
-                  {stacOverview.totalRequests.toLocaleString()} total requests
-                </span>
-              )}
-            </div>
-
-            {!isStacActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <CircleStackIcon className="h-5 w-5" />
+          {!eoapiCollapsed && (
+            <div className="space-y-5">
+              {/* 1. STAC API (eoapi-stac) Block */}
+              <div className="space-y-3 bg-white p-4 rounded-xl border border-blue-100 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center space-x-2">
+                    <span className="w-2.5 h-2.5 rounded-full bg-[#004170]" />
+                    <h3 className="text-sm font-bold text-gray-900">STAC Metadata Catalog (eoapi-stac)</h3>
+                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded ${
+                      isStacActive
+                        ? stacOverview.totalRequests > 0 ? "bg-emerald-100 text-emerald-800" : "bg-blue-50 text-blue-800"
+                        : "bg-gray-100 text-gray-500"
+                    }`}>
+                      {isStacActive ? (stacOverview.totalRequests > 0 ? "Active Ingress" : "Online (Idle)") : "Not Deployed"}
+                    </span>
                   </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">
-                      {isStacDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
-                    </h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
+                  <div className="flex items-center space-x-2">
+                    {isStacActive && (
+                      <span className="text-xs font-mono text-gray-500">
+                        {stacOverview.totalRequests.toLocaleString()} requests
+                      </span>
+                    )}
+                    {isStacActive && (
+                      <button
+                        type="button"
+                        onClick={() => setStacCollapsed(!stacCollapsed)}
+                        className="p-1 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded transition-colors"
+                        title={stacCollapsed ? "Expand STAC Section" : "Collapse STAC Section"}
+                      >
+                        {stacCollapsed ? <ChevronDownIcon className="h-4 w-4" /> : <ChevronUpIcon className="h-4 w-4" />}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {!isStacActive ? (
+                  <div className="border border-dashed border-gray-200 rounded-lg p-3.5 flex items-center justify-between bg-gray-50/50">
+                    <p className="text-xs text-gray-500">
                       {isStacDeployed
                         ? "STAC catalog service is running and ready in this namespace. Waiting for catalog requests."
                         : "STAC metadata catalog is not deployed in this workspace namespace."}
                     </p>
+                    <span className="text-xs px-2 py-0.5 rounded font-medium bg-gray-100 text-gray-500">
+                      {isStacDeployed ? "Online (Idle)" : "Not Deployed"}
+                    </span>
                   </div>
-                </div>
-                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
-                  isStacDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
-                }`}>
-                  {isStacDeployed ? "Online (Idle)" : "Not Deployed"}
-                </span>
-              </div>
-            ) : (
-              <div className="relative space-y-4">
-                {rangeLoading && (
-                  <div className="absolute inset-0 bg-white/75 backdrop-blur-[2px] z-20 flex flex-col items-center justify-center space-y-3 rounded-lg min-h-[350px]">
-                    <Spinner />
-                    <div className="text-center">
-                      <p className="text-sm font-semibold text-gray-800">
-                        Loading {stacTimeRange === "24h" ? "24-Hour Access Analytics" : "30-Day Historical Trends"}...
-                      </p>
-                      <p className="text-xs text-gray-500 mt-0.5">
-                        {stacTimeRange === "24h"
-                          ? "Querying rolling in-memory window"
-                          : "Aggregating historical Parquet partitions from S3"}
-                      </p>
-                    </div>
-                  </div>
-                )}
+                ) : !stacCollapsed && (
+                  <div className="relative space-y-3 pt-1">
 
-                {/* 1. INTERACTIVE OVERVIEW STAT CARDS (Click to view 30-day trend) */}
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div
-                    onClick={() => setTrendModalMetric("requests")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Requests</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-[#004170] mt-1">{stacOverview.totalRequests.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{stacTimeRange} total volume</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("rate")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Req / Min</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-cyan-700 mt-1">{stacOverview.avgReqPerMin.toFixed(2)}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("clients")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Unique Clients</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-indigo-700 mt-1">{stacOverview.uniqueClients.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Distinct IP addresses</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("searches")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">/search Requests</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-purple-700 mt-1">{stacOverview.searchRequests.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Catalog item searches</p>
-                  </div>
-                </div>
-
-                {/* 2. REQUESTS BY ENDPOINT TYPE CHART (with 24h / 30d toggle in header) */}
-                <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                  <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-gray-100 pb-2">
-                    <div>
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Requests by Endpoint Type</h4>
-                      <p className="text-[11px] text-gray-400">Normalised STAC endpoint types</p>
-                    </div>
-
-                    <div className="flex items-center space-x-2">
-                      {rangeLoading && (
-                        <div className="flex items-center space-x-1.5 text-xs text-[#004170] bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
-                          <Spinner />
-                          <span>Updating...</span>
-                        </div>
-                      )}
-                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
+                    {/* Integrated Compact Stat Bar + Time Range Toggle */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 bg-gray-50/90 p-2 rounded-lg border border-gray-200">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <button
                           type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleStacRangeChange("24h")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            stacTimeRange === "24h"
-                              ? "bg-[#004170] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          } ${rangeLoading ? "opacity-60 cursor-not-allowed" : ""}`}
+                          onClick={() => setStacActiveMetric("requests")}
+                          className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded transition-all cursor-pointer font-medium ${
+                            stacActiveMetric === "requests"
+                              ? "bg-white text-gray-900 shadow-xs border border-gray-300 ring-2 ring-blue-500/20 font-bold"
+                              : "bg-transparent text-gray-600 hover:bg-white hover:text-gray-900 border border-transparent"
+                          }`}
+                          title="Display Requests on chart"
                         >
-                          24h
+                          <span className={stacActiveMetric === "requests" ? "text-gray-700 font-semibold" : "text-gray-500"}>Requests:</span>
+                          <span className="font-bold text-[#004170]">{stacOverview.totalRequests.toLocaleString()}</span>
                         </button>
+
                         <button
                           type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleStacRangeChange("30d")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            stacTimeRange === "30d"
-                              ? "bg-[#004170] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          } ${rangeLoading ? "opacity-60 cursor-not-allowed" : ""}`}
+                          onClick={() => setStacActiveMetric("rate")}
+                          className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded transition-all cursor-pointer font-medium ${
+                            stacActiveMetric === "rate"
+                              ? "bg-white text-gray-900 shadow-xs border border-gray-300 ring-2 ring-blue-500/20 font-bold"
+                              : "bg-transparent text-gray-600 hover:bg-white hover:text-gray-900 border border-transparent"
+                          }`}
+                          title="Display Avg Rate on chart"
                         >
-                          30d
+                          <span className={stacActiveMetric === "rate" ? "text-gray-700 font-semibold" : "text-gray-500"}>Avg Rate:</span>
+                          <span className="font-bold text-cyan-700">{stacOverview.avgReqPerMin.toFixed(2)}/min</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setStacActiveMetric("clients")}
+                          className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded transition-all cursor-pointer font-medium ${
+                            stacActiveMetric === "clients"
+                              ? "bg-white text-gray-900 shadow-xs border border-gray-300 ring-2 ring-blue-500/20 font-bold"
+                              : "bg-transparent text-gray-600 hover:bg-white hover:text-gray-900 border border-transparent"
+                          }`}
+                          title="Display Unique Clients on chart"
+                        >
+                          <span className={stacActiveMetric === "clients" ? "text-gray-700 font-semibold" : "text-gray-500"}>Unique Clients:</span>
+                          <span className="font-bold text-indigo-700">{stacOverview.uniqueClients}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => setStacActiveMetric("searches")}
+                          className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded transition-all cursor-pointer font-medium ${
+                            stacActiveMetric === "searches"
+                              ? "bg-white text-gray-900 shadow-xs border border-gray-300 ring-2 ring-blue-500/20 font-bold"
+                              : "bg-transparent text-gray-600 hover:bg-white hover:text-gray-900 border border-transparent"
+                          }`}
+                          title="Display /search queries on chart"
+                        >
+                          <span className={stacActiveMetric === "searches" ? "text-gray-700 font-semibold" : "text-gray-500"}>/search:</span>
+                          <span className="font-bold text-purple-700">{stacOverview.searchRequests.toLocaleString()}</span>
                         </button>
                       </div>
-                    </div>
-                  </div>
 
-                  <div className="h-64 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={stacTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                        <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
-                        <Tooltip />
-                        <Legend wrapperStyle={{ fontSize: 10, paddingTop: 4 }} />
-                        <Bar dataKey="search" name="search" stackId="a" fill={ENDPOINT_COLORS.search} />
-                        <Bar dataKey="collectionItems" name="collection items" stackId="a" fill={ENDPOINT_COLORS.collectionItems} />
-                        <Bar dataKey="singleItem" name="single item" stackId="a" fill={ENDPOINT_COLORS.singleItem} />
-                        <Bar dataKey="collectionMetadata" name="collection metadata" stackId="a" fill={ENDPOINT_COLORS.collectionMetadata} />
-                        <Bar dataKey="collectionsList" name="collections list" stackId="a" fill={ENDPOINT_COLORS.collectionsList} />
-                        <Bar dataKey="other" name="other" stackId="a" fill={ENDPOINT_COLORS.other} />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
+                      <div className="flex items-center space-x-2">
+                        <div className="inline-flex rounded-md shadow-2xs border border-gray-300 bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => handleStacRangeChange("24h")}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                              stacTimeRange === "24h"
+                                ? "bg-[#004170] text-white shadow-2xs font-semibold"
+                                : "text-gray-600 hover:text-gray-900"
+                            }`}
+                          >
+                            24h
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleStacRangeChange("30d")}
+                            className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
+                              stacTimeRange === "30d"
+                                ? "bg-[#004170] text-white shadow-2xs font-semibold"
+                                : "text-gray-600 hover:text-gray-900"
+                            }`}
+                          >
+                            30d
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Chart Container based on active metric & range */}
+                    <div className="h-56 w-full pt-1">
+                      {stacActiveMetric === "requests" && (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={stacTimeRange === "24h" ? stacTimeseries : stacDailyTrendData}
+                            margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                            <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                            <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                            <Tooltip />
+                            <Legend wrapperStyle={{ fontSize: 10, paddingTop: 4 }} />
+                            <Bar dataKey="search" name="search" stackId="a" fill={ENDPOINT_COLORS.search} />
+                            <Bar dataKey="collectionItems" name="collection items" stackId="a" fill={ENDPOINT_COLORS.collectionItems} />
+                            <Bar dataKey="singleItem" name="single item" stackId="a" fill={ENDPOINT_COLORS.singleItem} />
+                            <Bar dataKey="collectionMetadata" name="collection metadata" stackId="a" fill={ENDPOINT_COLORS.collectionMetadata} />
+                            <Bar dataKey="collectionsList" name="collections list" stackId="a" fill={ENDPOINT_COLORS.collectionsList} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      )}
+                      {stacActiveMetric === "rate" && (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={stacTimeRange === "24h"
+                              ? stacTimeseries.map(d => ({ time: d.time, rate: Number(((d.search + d.collectionItems + d.singleItem + d.collectionMetadata + d.collectionsList) / 60).toFixed(2)) }))
+                              : stacDailyTrendData.map(d => ({ time: d.time, rate: Number((d.total / 1440).toFixed(2)) }))
+                            }
+                            margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                            <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                            <YAxis tick={{ fontSize: 10 }} width={35} />
+                            <Tooltip />
+                            <Bar dataKey="rate" name="Avg Rate (req/min)" fill="#0284c7" radius={[3, 3, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      )}
+                      {stacActiveMetric === "clients" && (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={stacTopClients.slice(0, 10).map(c => ({ name: c.client, requests: c.requests }))}
+                            margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                            <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                            <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                            <Tooltip />
+                            <Bar dataKey="requests" name="Client Requests" fill="#6366f1" radius={[3, 3, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      )}
+                      {stacActiveMetric === "searches" && (
+                        <ResponsiveContainer width="100%" height="100%">
+                          <BarChart
+                            data={stacTimeRange === "24h"
+                              ? stacTimeseries.map(d => ({ time: d.time, searches: d.search }))
+                              : stacDailyTrendData.map(d => ({ time: d.time, searches: d.search }))
+                            }
+                            margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                          >
+                            <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                            <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                            <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                            <Tooltip />
+                            <Bar dataKey="searches" name="Search Queries" fill="#8b5cf6" radius={[3, 3, 0, 0]} />
+                          </BarChart>
+                        </ResponsiveContainer>
+                      )}
+                    </div>
 
                 {/* 3. WHO AND WHAT: Top Collections, Top Clients, and Top Requested Paths */}
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -1047,713 +1096,517 @@ export const AnalyticsView: React.FC = () => {
           </div>
 
           {/* 2. TiTiler (eoapi-titiler) Block */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
+          {!isTitilerActive ? (
+            <div className="border border-dashed border-gray-200 rounded-xl p-4 flex items-center justify-between bg-white shadow-2xs">
+              <div className="flex items-center space-x-2.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#00a3e0]" />
-                <h3 className="text-sm font-bold text-gray-900">Dynamic Raster Tile Engine (eoapi-titiler)</h3>
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900">Dynamic Raster Tile Engine (eoapi-titiler)</h3>
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    {isTitilerDeployed
+                      ? "TiTiler dynamic raster engine is running and ready in this namespace. Waiting for tile rendering requests."
+                      : "TiTiler dynamic raster engine is not deployed in this workspace namespace."}
+                  </p>
+                </div>
               </div>
-              {isTitilerActive && (
-                <span className="text-xs font-mono text-gray-500">{titilerOverview.totalRenders.toLocaleString()} tile renders</span>
-              )}
+              <span className="text-xs px-2.5 py-1 rounded font-medium bg-gray-100 text-gray-500">
+                {isTitilerDeployed ? "Online (Idle)" : "Not Deployed"}
+              </span>
             </div>
-
-            {!isTitilerActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <Square3Stack3DIcon className="h-5 w-5" />
+          ) : (
+            <MetricChartCard
+              title="Dynamic Raster Tile Engine (eoapi-titiler)"
+              subtitle="Cloud-optimized GeoTIFF & raster map tile generation"
+              iconColor="#00a3e0"
+              badge={{
+                text: titilerOverview.totalRenders > 0 ? "Active Ingress" : "Online (Idle)",
+                variant: titilerOverview.totalRenders > 0 ? "success" : "info"
+              }}
+              summaryCount={titilerOverview.totalRenders.toLocaleString()}
+              summaryLabel="renders"
+              isCollapsed={titilerCollapsed}
+              onCollapseChange={setTitilerCollapsed}
+              hasRangeToggle={true}
+              timeRange={titilerTimeRange}
+              onTimeRangeChange={setTitilerTimeRange}
+              metrics={[
+                { id: "renders", label: "Tile Renders", value: (titilerTimeRange === "30d" ? titiler30dTotal : titilerOverview.totalRenders).toLocaleString(), color: "#00a3e0" },
+                { id: "rate", label: "Avg Rate", value: `${(titilerTimeRange === "30d" ? titiler30dTotal / 43200 : titilerOverview.avgReqPerMin).toFixed(2)}/min`, color: "#0284c7" },
+                { id: "layers", label: "Active Layers", value: titilerOverview.activeLayers, color: "#6366f1" }
+              ]}
+              activeMetric={titilerActiveMetric}
+              onSelectMetric={(m) => setTitilerActiveMetric(m as any)}
+              borderClassName="border-cyan-100"
+              bottomContent={
+                <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
+                  <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Rendered Layers</h4>
+                    <span className="text-[11px] text-gray-400">{activeTitilerLayers.length} layers</span>
                   </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">
-                      {isTitilerDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
-                    </h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      {isTitilerDeployed
-                        ? "TiTiler dynamic raster engine is running and ready in this namespace. Waiting for tile rendering requests."
-                        : "TiTiler dynamic raster engine is not deployed in this workspace namespace."}
-                    </p>
-                  </div>
-                </div>
-                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
-                  isTitilerDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
-                }`}>
-                  {isTitilerDeployed ? "Online (Idle)" : "Not Deployed"}
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {/* 1. Interactive KPI Cards (Click to view 30d trend) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div
-                    onClick={() => setTrendModalMetric("titiler_renders")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Tile Renders</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-[#00a3e0] mt-1">{titilerOverview.totalRenders.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{titilerTimeRange} total renders</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("titiler_rate")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Renders / Min</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-cyan-700 mt-1">{titilerOverview.avgReqPerMin.toFixed(2)}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("titiler_layers")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Active Layers</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-indigo-700 mt-1">{titilerOverview.activeLayers.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Rendered raster layers</p>
-                  </div>
-                </div>
-
-                {/* 2. Chart with 24h / 30d toggle & Top Layers */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <div className="lg:col-span-2 bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <div>
-                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Tile Renders over Time</h4>
-                        <p className="text-[11px] text-gray-400">Dynamic map tile requests</p>
-                      </div>
-                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
-                        <button
-                          type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleTitilerRangeChange("24h")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            titilerTimeRange === "24h"
-                              ? "bg-[#00a3e0] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          }`}
-                        >
-                          24h
-                        </button>
-                        <button
-                          type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleTitilerRangeChange("30d")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            titilerTimeRange === "30d"
-                              ? "bg-[#00a3e0] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          }`}
-                        >
-                          30d
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="h-52 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={titilerTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                          <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                          <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
-                          <Tooltip />
-                          <Bar dataKey="renders" name="Tile Renders" fill="#00a3e0" radius={[3, 3, 0, 0]} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-
-                  {/* Top Layers */}
-                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Rendered Layers</h4>
-                      <span className="text-[11px] text-gray-400">{activeTitilerLayers.length} layers</span>
-                    </div>
-                    <div className="overflow-x-auto max-h-52 overflow-y-auto">
-                      {activeTitilerLayers.length > 0 ? (
-                        <table className="min-w-full text-xs">
-                          <tbody className="divide-y divide-gray-100">
-                            {activeTitilerLayers.map((l, idx) => {
-                              const maxVal = activeTitilerLayers[0]?.count || 1;
-                              const pct = Math.round((l.count / maxVal) * 100);
-                              return (
-                                <tr key={idx} className="hover:bg-gray-50">
-                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={l.layer}>
-                                    {l.layer}
-                                  </td>
-                                  <td className="py-1.5 pl-2 text-right">
-                                    <div className="flex items-center justify-end space-x-2">
-                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
-                                        <div className="bg-cyan-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
-                                      </div>
-                                      <span className="font-bold text-gray-700 min-w-[28px]">{l.count.toLocaleString()}</span>
+                  <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                    {activeTitilerLayers.length > 0 ? (
+                      <table className="min-w-full text-xs">
+                        <tbody className="divide-y divide-gray-100">
+                          {activeTitilerLayers.map((l, idx) => {
+                            const maxVal = activeTitilerLayers[0]?.count || 1;
+                            const pct = Math.round((l.count / maxVal) * 100);
+                            return (
+                              <tr key={idx} className="hover:bg-gray-50">
+                                <td className="py-1 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={l.layer}>
+                                  {l.layer}
+                                </td>
+                                <td className="py-1 pl-2 text-right">
+                                  <div className="flex items-center justify-end space-x-2">
+                                    <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                      <div className="bg-cyan-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
                                     </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <p className="text-xs text-gray-400 py-6 text-center">No raster layers rendered in this period</p>
-                      )}
-                    </div>
+                                    <span className="font-bold text-gray-700 min-w-[28px]">{l.count.toLocaleString()}</span>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <p className="text-xs text-gray-400 py-6 text-center">No raster layers rendered in this period</p>
+                    )}
                   </div>
                 </div>
+              }
+            >
+              <div className="h-48 w-full pt-1">
+                {titilerActiveMetric === "renders" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={titilerTimeRange === "24h"
+                        ? titilerTimeseries
+                        : dailyHistory.map(d => ({ time: d.label, renders: d.titiler?.renders || 0 }))
+                      }
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="renders" name="Tile Renders" fill="#00a3e0" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+                {titilerActiveMetric === "rate" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={titilerTimeRange === "24h"
+                        ? titilerTimeseries.map(d => ({ time: d.time, rate: Number((d.renders / 60).toFixed(2)) }))
+                        : dailyHistory.map(d => ({ time: d.label, rate: Number(((d.titiler?.renders || 0) / 1440).toFixed(2)) }))
+                      }
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                      <YAxis tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="rate" name="Avg Rate (renders/min)" fill="#0284c7" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+                {titilerActiveMetric === "layers" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={activeTitilerLayers.slice(0, 10).map(l => ({ name: l.layer, renders: l.count }))}
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="renders" name="Layer Renders" fill="#6366f1" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </div>
-            )}
-          </div>
+            </MetricChartCard>
+          )}
 
           {/* 3. TiPg (eoapi-tipg) Block */}
-          <div className="space-y-3">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center space-x-2">
+          {!isTipgActive ? (
+            <div className="border border-dashed border-gray-200 rounded-xl p-4 flex items-center justify-between bg-white shadow-2xs">
+              <div className="flex items-center space-x-2.5">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#10b981]" />
-                <h3 className="text-sm font-bold text-gray-900">OGC Vector Features Engine (eoapi-tipg)</h3>
+                <div>
+                  <h3 className="text-sm font-bold text-gray-900">OGC Vector Features Engine (eoapi-tipg)</h3>
+                  <p className="text-xs text-gray-400 mt-0.5">
+                    {isTipgDeployed
+                      ? "TiPg vector features API is running and ready in this namespace. Waiting for vector queries."
+                      : "TiPg vector features API is not deployed in this workspace namespace."}
+                  </p>
+                </div>
               </div>
-              {isTipgActive && (
-                <span className="text-xs font-mono text-gray-500">{tipgOverview.totalQueries.toLocaleString()} feature queries</span>
-              )}
+              <span className="text-xs px-2.5 py-1 rounded font-medium bg-gray-100 text-gray-500">
+                {isTipgDeployed ? "Online (Idle)" : "Not Deployed"}
+              </span>
             </div>
-
-            {!isTipgActive ? (
-              <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-                <div className="flex items-center space-x-3">
-                  <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                    <MapPinIcon className="h-5 w-5" />
+          ) : (
+            <MetricChartCard
+              title="OGC Vector Features Engine (eoapi-tipg)"
+              subtitle="PostGIS OGC API Features vector querying & collections"
+              iconColor="#10b981"
+              badge={{
+                text: tipgOverview.totalQueries > 0 ? "Active Ingress" : "Online (Idle)",
+                variant: tipgOverview.totalQueries > 0 ? "success" : "info"
+              }}
+              summaryCount={tipgOverview.totalQueries.toLocaleString()}
+              summaryLabel="queries"
+              isCollapsed={tipgCollapsed}
+              onCollapseChange={setTipgCollapsed}
+              hasRangeToggle={true}
+              timeRange={tipgTimeRange}
+              onTimeRangeChange={setTipgTimeRange}
+              metrics={[
+                { id: "queries", label: "Queries", value: (tipgTimeRange === "30d" ? tipg30dTotal : tipgOverview.totalQueries).toLocaleString(), color: "#10b981" },
+                { id: "rate", label: "Avg Rate", value: `${(tipgTimeRange === "30d" ? tipg30dTotal / 43200 : tipgOverview.avgReqPerMin).toFixed(2)}/min`, color: "#0284c7" },
+                { id: "collections", label: "Active Collections", value: tipgOverview.activeCollections, color: "#0d9488" }
+              ]}
+              activeMetric={tipgActiveMetric}
+              onSelectMetric={(m) => setTipgActiveMetric(m as any)}
+              borderClassName="border-emerald-100"
+              bottomContent={
+                <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
+                  <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Vector Collections</h4>
+                    <span className="text-[11px] text-gray-400">{activeTipgColls.length} collections</span>
                   </div>
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700">
-                      {isTipgDeployed ? "Service Online (Idle)" : "Service Not Deployed"}
-                    </h4>
-                    <p className="text-[11px] text-gray-400 mt-0.5">
-                      {isTipgDeployed
-                        ? "TiPg vector features API is running and ready in this namespace. Waiting for vector queries."
-                        : "TiPg vector features API is not deployed in this workspace namespace."}
-                    </p>
-                  </div>
-                </div>
-                <span className={`text-xs px-2.5 py-1 rounded font-medium ${
-                  isTipgDeployed ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-gray-500"
-                }`}>
-                  {isTipgDeployed ? "Online (Idle)" : "Not Deployed"}
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {/* 1. Interactive KPI Cards (Click to view 30d trend) */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div
-                    onClick={() => setTrendModalMetric("tipg_queries")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Feature Queries</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-[#10b981] mt-1">{tipgOverview.totalQueries.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">{tipgTimeRange} total queries</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("tipg_rate")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Avg Queries / Min</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-emerald-700 mt-1">{tipgOverview.avgReqPerMin.toFixed(2)}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Throughput rate</p>
-                  </div>
-
-                  <div
-                    onClick={() => setTrendModalMetric("tipg_collections")}
-                    className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-sm hover:border-blue-400 hover:shadow-md transition-all cursor-pointer group"
-                  >
-                    <div className="flex justify-between items-start">
-                      <p className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Active Collections</p>
-                      <span className="text-[10px] text-blue-600 font-medium opacity-0 group-hover:opacity-100 transition-opacity">
-                        30d trend →
-                      </span>
-                    </div>
-                    <h4 className="text-xl font-bold text-teal-700 mt-1">{tipgOverview.activeCollections.toLocaleString()}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5">Queried vector collections</p>
-                  </div>
-                </div>
-
-                {/* 2. Chart with 24h / 30d toggle & Top Vector Collections */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  <div className="lg:col-span-2 bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <div>
-                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Vector Feature Queries over Time</h4>
-                        <p className="text-[11px] text-gray-400">OGC feature query volume</p>
-                      </div>
-                      <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
-                        <button
-                          type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleTipgRangeChange("24h")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            tipgTimeRange === "24h"
-                              ? "bg-[#10b981] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          }`}
-                        >
-                          24h
-                        </button>
-                        <button
-                          type="button"
-                          disabled={rangeLoading}
-                          onClick={() => handleTipgRangeChange("30d")}
-                          className={`px-2.5 py-1 text-xs font-medium rounded transition-colors ${
-                            tipgTimeRange === "30d"
-                              ? "bg-[#10b981] text-white shadow-sm"
-                              : "text-gray-600 hover:text-gray-900"
-                          }`}
-                        >
-                          30d
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="h-52 w-full">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={tipgTimeseries} margin={{ top: 5, right: 10, left: -10, bottom: 5 }}>
-                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                          <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                          <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
-                          <Tooltip />
-                          <Bar dataKey="queries" name="Feature Queries" fill="#10b981" radius={[3, 3, 0, 0]} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
-
-                  {/* Top Vector Collections */}
-                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Vector Collections</h4>
-                      <span className="text-[11px] text-gray-400">{activeTipgColls.length} collections</span>
-                    </div>
-                    <div className="overflow-x-auto max-h-52 overflow-y-auto">
-                      {activeTipgColls.length > 0 ? (
-                        <table className="min-w-full text-xs">
-                          <tbody className="divide-y divide-gray-100">
-                            {activeTipgColls.map((c, idx) => {
-                              const maxVal = activeTipgColls[0]?.count || 1;
-                              const pct = Math.round((c.count / maxVal) * 100);
-                              return (
-                                <tr key={idx} className="hover:bg-gray-50">
-                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
-                                    {c.collection}
-                                  </td>
-                                  <td className="py-1.5 pl-2 text-right">
-                                    <div className="flex items-center justify-end space-x-2">
-                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
-                                        <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
-                                      </div>
-                                      <span className="font-bold text-gray-700 min-w-[28px]">{c.count.toLocaleString()}</span>
+                  <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                    {activeTipgColls.length > 0 ? (
+                      <table className="min-w-full text-xs">
+                        <tbody className="divide-y divide-gray-100">
+                          {activeTipgColls.map((c, idx) => {
+                            const maxVal = activeTipgColls[0]?.count || 1;
+                            const pct = Math.round((c.count / maxVal) * 100);
+                            return (
+                              <tr key={idx} className="hover:bg-gray-50">
+                                <td className="py-1 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
+                                  {c.collection}
+                                </td>
+                                <td className="py-1 pl-2 text-right">
+                                  <div className="flex items-center justify-end space-x-2">
+                                    <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                      <div className="bg-emerald-500 h-1.5 rounded-full" style={{ width: `${pct}%` }} />
                                     </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <p className="text-xs text-gray-400 py-6 text-center">No vector queries in this period</p>
-                      )}
-                    </div>
+                                    <span className="font-bold text-gray-700 min-w-[28px]">{c.count.toLocaleString()}</span>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    ) : (
+                      <p className="text-xs text-gray-400 py-6 text-center">No vector queries in this period</p>
+                    )}
                   </div>
                 </div>
+              }
+            >
+              <div className="h-48 w-full pt-1">
+                {tipgActiveMetric === "queries" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={tipgTimeRange === "24h"
+                        ? tipgTimeseries
+                        : dailyHistory.map(d => ({ time: d.label, queries: d.tipg?.queries || 0 }))
+                      }
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="queries" name="Feature Queries" fill="#10b981" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+                {tipgActiveMetric === "rate" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={tipgTimeRange === "24h"
+                        ? tipgTimeseries.map(d => ({ time: d.time, rate: Number((d.queries / 60).toFixed(2)) }))
+                        : dailyHistory.map(d => ({ time: d.label, rate: Number(((d.tipg?.queries || 0) / 1440).toFixed(2)) }))
+                      }
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                      <YAxis tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="rate" name="Avg Rate (queries/min)" fill="#0284c7" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
+                {tipgActiveMetric === "collections" && (
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={activeTipgColls.slice(0, 10).map(c => ({ name: c.collection, queries: c.count }))}
+                      margin={{ top: 5, right: 10, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                      <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={30} />
+                      <Tooltip />
+                      <Bar dataKey="queries" name="Queries" fill="#0d9488" radius={[3, 3, 0, 0]} />
+                    </BarChart>
+                  </ResponsiveContainer>
+                )}
               </div>
-            )}
-          </div>
+            </MetricChartCard>
+          )}
         </div>
       )}
+    </div>
+  )}
 
-{/* ============================================================ */}
+      {/* ============================================================ */}
       {/* --- VISUAL GROUP: S3 FILE BROWSER & PUBLIC SHARING --- */}
       {/* ============================================================ */}
-      <div className="border border-orange-200 bg-orange-50/20 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-orange-100 pb-3">
+      {!isFileBrowserActive ? (
+        <div className="border border-dashed border-gray-200 bg-white rounded-xl p-4 flex items-center justify-between shadow-2xs">
           <div className="flex items-center space-x-2.5">
-            <div className="p-2 bg-orange-500 rounded-lg text-white">
-              <FolderIcon className="h-5 w-5" />
+            <div className="p-1.5 bg-gray-100 rounded-lg text-gray-400">
+              <FolderIcon className="h-4 w-4" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-gray-900">S3 File Browser &amp; Public Downloads (workspace-ui)</h2>
-              <p className="text-xs text-gray-500">
-                Tracking public file downloads and presigned URL accesses for bucket files
+              <h3 className="text-sm font-bold text-gray-900">S3 File Browser &amp; Public Downloads (workspace-ui)</h3>
+              <p className="text-xs text-gray-400 mt-0.5">
+                No presigned file access events logged by the workspace-ui container in this namespace.
               </p>
             </div>
           </div>
-          <span
-            className={`text-xs px-2.5 py-1 rounded font-semibold ${
-              isFileBrowserActive
-                ? "bg-emerald-100 text-emerald-800"
-                : "bg-gray-100 text-gray-600"
-            }`}
-          >
-            {isFileBrowserActive ? "Active Sharing" : "Idle / No Shares"}
+          <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
+            Idle / No Shares
           </span>
         </div>
-
-        {!isFileBrowserActive ? (
-          <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                <FolderIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <h4 className="text-xs font-semibold text-gray-700">No Public File Downloads Detected</h4>
-                <p className="text-[11px] text-gray-400 mt-0.5">
-                  No presigned file access events logged by the workspace-ui container in this namespace.
-                </p>
-              </div>
-            </div>
-            <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-              Idle
-            </span>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Total Presigned Downloads</span>
-                <p className="text-2xl font-bold text-orange-600 mt-1">{totalPresignedAll.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Recorded download accesses</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Unique Files Shared</span>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{uniqueFiles.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Distinct public S3 files</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Top Accessed File</span>
-                <p className="text-base font-bold text-gray-900 mt-1 truncate" title={topPresignedFile}>
-                  {topPresignedFile.split("/").pop()}
-                </p>
-                <p className="text-xs text-gray-400 mt-0.5 font-mono truncate">{topPresignedFile}</p>
-              </div>
-            </div>
-
-            {/* 30-Day Presigned Downloads Evolution Chart */}
-            {fileBrowserPoints.length > 0 && (
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-2">
-                <div className="flex justify-between items-center mb-1">
-                  <h4 className="text-xs font-semibold text-gray-700 uppercase">
-                    Daily Presigned Downloads (Last 30 Days)
-                  </h4>
-                  <span className="text-xs font-mono text-gray-500 font-medium">
-                    {totalPresignedAll.toLocaleString()} total downloads
-                  </span>
+      ) : (
+        <MetricChartCard
+          title="S3 File Browser & Public Downloads (workspace-ui)"
+          subtitle="Tracking public file downloads and presigned URL accesses for bucket files"
+          iconColor="#f97316"
+          icon={<FolderIcon className="h-4 w-4" />}
+          badge={{
+            text: isFileBrowserActive ? "Active Sharing" : "Idle / No Shares",
+            variant: isFileBrowserActive ? "success" : "neutral"
+          }}
+          summaryCount={totalPresignedAll.toLocaleString()}
+          summaryLabel="downloads"
+          isCollapsed={fileBrowserCollapsed}
+          onCollapseChange={setFileBrowserCollapsed}
+          hasRangeToggle={true}
+          timeRange={fileBrowserTimeRange}
+          onTimeRangeChange={setFileBrowserTimeRange}
+          metrics={[
+            { id: "downloads", label: "Downloads", value: totalPresignedAll.toLocaleString(), color: "#ea580c" },
+            { id: "files", label: "Unique Files", value: uniqueFiles.toLocaleString(), color: "#6366f1" }
+          ]}
+          activeMetric={fileBrowserActiveMetric}
+          onSelectMetric={(m) => setFileBrowserActiveMetric(m as any)}
+          borderClassName="border-orange-200"
+          bottomContent={
+            topPresignedFiles.length > 0 && (
+              <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
+                <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Most Accessed Public Files</h4>
+                  <span className="text-[11px] text-gray-400 font-mono">{topPresignedFiles.length} files</span>
                 </div>
-                <div className="h-44 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={fileBrowserPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
-                      <Tooltip />
-                      <Bar dataKey="downloads" name="Presigned Downloads" fill="#f97316" radius={[4, 4, 0, 0]} />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
-
-            {topPresignedFiles.length > 0 && (
-              <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm">
-                <h4 className="text-xs font-semibold text-gray-700 uppercase mb-3">Most Accessed Public Files</h4>
-                <div className="overflow-x-auto">
-                  <table className="min-w-full divide-y divide-gray-200 text-xs">
-                    <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
-                      <tr>
-                        <th className="px-3 py-2 text-left">S3 Key / File Path</th>
-                        <th className="px-3 py-2 text-left">Presigned Downloads</th>
+                <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                  <table className="min-w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-gray-100 text-gray-500 text-[11px]">
+                        <th className="py-1 text-left">S3 Key / File Path</th>
+                        <th className="py-1 text-right">Downloads</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-gray-200 bg-white">
+                    <tbody className="divide-y divide-gray-100">
                       {topPresignedFiles.map((f, idx) => (
                         <tr key={idx} className="hover:bg-gray-50">
-                          <td className="px-3 py-2 font-mono text-gray-800 font-medium">{f.key}</td>
-                          <td className="px-3 py-2 text-orange-600 font-bold">{f.count.toLocaleString()} downloads</td>
+                          <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[200px]" title={f.key}>{f.key}</td>
+                          <td className="py-1.5 pl-2 text-right font-bold text-orange-600">{f.count.toLocaleString()} downloads</td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
               </div>
+            )
+          }
+        >
+          <div className="h-44 w-full pt-1">
+            {fileBrowserActiveMetric === "downloads" ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={fileBrowserTimeRange === "24h"
+                    ? (fileBrowserItems.length > 0
+                        ? fileBrowserItems.map(i => ({ time: i.event_name || i.endpoint.split("/").pop() || "file", downloads: i.request_count || 0 }))
+                        : [{ time: "today", downloads: totalPresignedToday }])
+                    : fileBrowserPoints}
+                  margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                  <Tooltip />
+                  <Bar dataKey="downloads" name="Presigned Downloads" fill="#f97316" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={topPresignedFiles.slice(0, 10).map(f => ({ name: f.key.split("/").pop() || f.key, count: f.count }))} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="name" tick={{ fontSize: 10 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                  <Tooltip />
+                  <Bar dataKey="count" name="Accesses" fill="#6366f1" radius={[3, 3, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
             )}
           </div>
-        )}
-      </div>
+        </MetricChartCard>
+      )}
 
       {/* ============================================================ */}
       {/* --- VISUAL GROUP: MATOMO SPA USER ANALYTICS --- */}
       {/* ============================================================ */}
-      {!isMatomoActive && matomoCollapsed ? (
-        <div className="border border-gray-200 bg-gray-50/70 rounded-xl p-4 transition-all">
-          <button
-            type="button"
-            onClick={() => setMatomoCollapsed(false)}
-            className="w-full flex items-center justify-between focus:outline-none"
-          >
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gray-200 rounded-lg text-gray-400">
-                <ChartPieIcon className="h-5 w-5" />
-              </div>
-              <div className="text-left">
-                <div className="flex items-center space-x-2">
-                  <h3 className="text-sm font-bold text-gray-700">Web Analytics &amp; User Events (Matomo SPA)</h3>
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-gray-200 text-gray-600">
-                    Inactive in this workspace
-                  </span>
-                </div>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  Matomo analytics is not configured or idle in this namespace. Click to expand.
-                </p>
-              </div>
+      {!isMatomoActive ? (
+        <div className="border border-dashed border-gray-200 bg-white rounded-xl p-4 flex items-center justify-between shadow-2xs">
+          <div className="flex items-center space-x-2.5">
+            <div className="p-1.5 bg-gray-100 rounded-lg text-gray-400">
+              <ChartPieIcon className="h-4 w-4" />
             </div>
-            <div className="flex items-center space-x-1 text-xs text-gray-500 font-medium">
-              <span>Expand</span>
-              <ChevronRightIcon className="h-4 w-4 text-gray-400" />
-            </div>
-          </button>
-        </div>
-      ) : (
-        <div className="border border-purple-200 bg-purple-50/20 rounded-xl p-5 space-y-4">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-purple-100 pb-3">
-            <div className="flex items-center space-x-2.5">
-              <div className="p-2 bg-purple-600 rounded-lg text-white">
-                <ChartPieIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <h2 className="text-base font-bold text-gray-900">Web Analytics &amp; User Events (Matomo SPA)</h2>
-                <p className="text-xs text-gray-500">
-                  Client-side SPA user interactions, pageviews, and custom workflow triggers
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-2">
-              <span
-                className={`text-xs px-2.5 py-1 rounded font-semibold ${
-                  isMatomoActive
-                    ? "bg-emerald-100 text-emerald-800"
-                    : "bg-gray-100 text-gray-600"
-                }`}
-              >
-                {isMatomoActive ? "Active Tracking" : "Inactive in Workspace"}
-              </span>
-              {!isMatomoActive && (
-                <button
-                  type="button"
-                  onClick={() => setMatomoCollapsed(true)}
-                  className="text-xs text-gray-500 hover:text-gray-800 underline ml-2"
-                >
-                  Collapse
-                </button>
-              )}
+            <div>
+              <h3 className="text-sm font-bold text-gray-900">Web Analytics &amp; User Events (Matomo SPA)</h3>
+              <p className="text-xs text-gray-400 mt-0.5">
+                No MATOMO_URL or MATOMO_TOKEN_AUTH configured for this workspace. Client-side tracking is idle.
+              </p>
             </div>
           </div>
-
-          {!isMatomoActive ? (
-            <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-              <div className="flex items-center space-x-3">
-                <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                  <ChartPieIcon className="h-5 w-5" />
-                </div>
-                <div>
-                  <h4 className="text-xs font-semibold text-gray-700">Matomo Analytics Not Configured</h4>
-                  <p className="text-[11px] text-gray-400 mt-0.5">
-                    No MATOMO_URL or MATOMO_TOKEN_AUTH configured for this workspace. Client-side tracking is idle.
-                  </p>
-                </div>
-              </div>
-              <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-                Not Configured
-              </span>
-            </div>
-          ) : (
-          <div className="space-y-4">
-            {/* KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Visits (Sessions)</span>
-                <p className="text-2xl font-bold text-purple-700 mt-1">{displayVisits.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Recorded user visits</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Total Pageviews</span>
-                <p className="text-2xl font-bold text-blue-700 mt-1">{displayPageviews.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">SPA page URL hits</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Unique Visitors</span>
-                <p className="text-2xl font-bold text-emerald-700 mt-1">{displayUniqueVisitors.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Distinct client devices</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Triggered Events</span>
-                <p className="text-2xl font-bold text-gray-900 mt-1">{displayEvents.toLocaleString()}</p>
-                <p className="text-xs text-gray-400 mt-0.5">Custom action triggers</p>
-              </div>
-            </div>
-
-            {/* 30-Day Matomo Historical Trend Chart */}
-            {matomoPoints.length > 0 && (
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                  <div>
-                    <h4 className="text-xs font-semibold text-gray-700 uppercase">
-                      Web Analytics 30-Day Activity Evolution (Cold Parquet Storage)
-                    </h4>
-                    <p className="text-[11px] text-gray-400">
-                      Daily user visits, pageviews, and custom triggers recorded in long-term cold archives.
-                    </p>
-                  </div>
-                  <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
-                    <button
-                      type="button"
-                      onClick={() => setMatomoChartMode("visits")}
-                      className={`px-2.5 py-1 text-xs font-medium rounded ${
-                        matomoChartMode === "visits"
-                          ? "bg-purple-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Visits &amp; Visitors
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatomoChartMode("pageviews")}
-                      className={`px-2.5 py-1 text-xs font-medium rounded ${
-                        matomoChartMode === "pageviews"
-                          ? "bg-purple-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Pageviews
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setMatomoChartMode("events")}
-                      className={`px-2.5 py-1 text-xs font-medium rounded ${
-                        matomoChartMode === "events"
-                          ? "bg-purple-600 text-white shadow-sm"
-                          : "text-gray-600 hover:text-gray-900"
-                      }`}
-                    >
-                      Custom Events
-                    </button>
-                  </div>
-                </div>
-
-                <div className="h-44 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={matomoPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                      <XAxis dataKey="time" tick={{ fontSize: 11 }} />
-                      <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
-                      <Tooltip />
-                      {matomoChartMode === "visits" && (
-                        <>
-                          <Bar dataKey="visits" name="Visits" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
-                          <Bar dataKey="uniqueVisitors" name="Unique Visitors" fill="#10b981" radius={[4, 4, 0, 0]} />
-                        </>
-                      )}
-                      {matomoChartMode === "pageviews" && (
-                        <Bar dataKey="pageviews" name="Pageviews" fill="#3b82f6" radius={[4, 4, 0, 0]} />
-                      )}
-                      {matomoChartMode === "events" && (
-                        <Bar dataKey="events" name="Custom Events" fill="#f59e0b" radius={[4, 4, 0, 0]} />
-                      )}
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              </div>
-            )}
-
-            {/* Dual Ranking Tables: Top 10 Visited Pages & Top Custom Events */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
+            Not Configured
+          </span>
+        </div>
+      ) : (
+        <MetricChartCard
+          title="Web Analytics & User Events (Matomo SPA)"
+          subtitle="Client-side SPA user interactions, pageviews, and custom workflow triggers"
+          iconColor="#8b5cf6"
+          icon={<ChartPieIcon className="h-4 w-4" />}
+          badge={{
+            text: isMatomoActive ? "Active Tracking" : "Inactive in Workspace",
+            variant: isMatomoActive ? "success" : "neutral"
+          }}
+          summaryCount={displayVisits.toLocaleString()}
+          summaryLabel="visits"
+          isCollapsed={matomoCollapsed}
+          onCollapseChange={setMatomoCollapsed}
+          hasRangeToggle={true}
+          timeRange={matomoTimeRange}
+          onTimeRangeChange={setMatomoTimeRange}
+          metrics={[
+            { id: "visits", label: "Visits", value: displayVisits.toLocaleString(), color: "#8b5cf6" },
+            { id: "pageviews", label: "Pageviews", value: displayPageviews.toLocaleString(), color: "#3b82f6" },
+            { id: "visitors", label: "Unique Visitors", value: displayUniqueVisitors.toLocaleString(), color: "#10b981" },
+            { id: "events", label: "Custom Events", value: displayEvents.toLocaleString(), color: "#f59e0b" }
+          ]}
+          activeMetric={matomoActiveMetric}
+          onSelectMetric={(m) => setMatomoActiveMetric(m as any)}
+          borderClassName="border-purple-200"
+          bottomContent={
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1">
               {/* Top 10 Visited Pages */}
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                <h4 className="text-xs font-semibold text-gray-700 uppercase">Top Visited Pages / Paths</h4>
+              <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2">
+                <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Visited Pages / Paths</h4>
+                  <span className="text-[11px] text-gray-400">{topVisitedPages.length} pages</span>
+                </div>
                 {topVisitedPages.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="min-w-full divide-y divide-gray-200 text-xs">
-                      <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
-                        <tr>
-                          <th className="px-3 py-2 text-left">URL Path</th>
-                          <th className="px-3 py-2 text-right">Pageviews</th>
+                  <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                    <table className="min-w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-gray-100 text-gray-500 text-[11px]">
+                          <th className="py-1 text-left">URL Path</th>
+                          <th className="py-1 text-right">Pageviews</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-gray-200 bg-white">
+                      <tbody className="divide-y divide-gray-100">
                         {topVisitedPages.map((p, idx) => (
                           <tr key={idx} className="hover:bg-gray-50">
-                            <td className="px-3 py-2 font-mono text-gray-800 font-medium truncate max-w-xs">{p.url}</td>
-                            <td className="px-3 py-2 text-right text-blue-600 font-bold">{p.hits.toLocaleString()} hits</td>
+                            <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-xs">{p.url}</td>
+                            <td className="py-1.5 pl-2 text-right text-blue-600 font-bold">{p.hits.toLocaleString()}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 ) : (
-                  <p className="text-xs text-gray-400">No pageview URLs recorded yet.</p>
+                  <p className="text-xs text-gray-400 py-4 text-center">No pageview URLs recorded yet</p>
                 )}
               </div>
 
               {/* Top Custom Events */}
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                <h4 className="text-xs font-semibold text-gray-700 uppercase">Top Custom Client Events</h4>
+              <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2">
+                <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Custom Events</h4>
+                  <span className="text-[11px] text-gray-400">{topCustomEvents.length} types</span>
+                </div>
                 {topCustomEvents.length > 0 ? (
-                  <div className="overflow-x-auto">
-                    <table className="min-w-full divide-y divide-gray-200 text-xs">
-                      <thead className="bg-gray-50 text-gray-600 font-semibold uppercase">
-                        <tr>
-                          <th className="px-3 py-2 text-left">Category / Label</th>
-                          <th className="px-3 py-2 text-right">Triggers</th>
+                  <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                    <table className="min-w-full text-xs">
+                      <thead>
+                        <tr className="border-b border-gray-100 text-gray-500 text-[11px]">
+                          <th className="py-1 text-left">Category / Label</th>
+                          <th className="py-1 text-right">Triggers</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-gray-200 bg-white">
+                      <tbody className="divide-y divide-gray-100">
                         {topCustomEvents.map((e, idx) => (
                           <tr key={idx} className="hover:bg-gray-50">
-                            <td className="px-3 py-2 text-gray-800 font-medium truncate max-w-xs">{e.category}</td>
-                            <td className="px-3 py-2 text-right text-purple-700 font-bold">{e.count.toLocaleString()} triggers</td>
+                            <td className="py-1.5 pr-2 text-gray-800 font-medium truncate max-w-xs">{e.category}</td>
+                            <td className="py-1.5 pl-2 text-right text-purple-700 font-bold">{e.count.toLocaleString()}</td>
                           </tr>
                         ))}
                       </tbody>
                     </table>
                   </div>
                 ) : (
-                  <p className="text-xs text-gray-400">No custom events recorded yet.</p>
+                  <p className="text-xs text-gray-400 py-4 text-center">No custom events recorded yet</p>
                 )}
               </div>
             </div>
+          }
+        >
+          <div className="h-44 w-full pt-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={matomoPoints} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="time" tick={{ fontSize: 10 }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
+                <Tooltip />
+                {matomoActiveMetric === "visits" && (
+                  <>
+                    <Bar dataKey="visits" name="Visits" fill="#8b5cf6" radius={[3, 3, 0, 0]} />
+                    <Bar dataKey="uniqueVisitors" name="Unique Visitors" fill="#10b981" radius={[3, 3, 0, 0]} />
+                  </>
+                )}
+                {matomoActiveMetric === "pageviews" && (
+                  <Bar dataKey="pageviews" name="Pageviews" fill="#3b82f6" radius={[3, 3, 0, 0]} />
+                )}
+                {matomoActiveMetric === "visitors" && (
+                  <Bar dataKey="uniqueVisitors" name="Unique Visitors" fill="#10b981" radius={[3, 3, 0, 0]} />
+                )}
+                {matomoActiveMetric === "events" && (
+                  <Bar dataKey="events" name="Custom Events" fill="#f59e0b" radius={[3, 3, 0, 0]} />
+                )}
+              </BarChart>
+            </ResponsiveContainer>
           </div>
-        )}
-      </div>
+        </MetricChartCard>
       )}
 
       {/* Traffic Distribution Across Active Applications */}
@@ -1948,97 +1801,6 @@ export const AnalyticsView: React.FC = () => {
                   </>
                 )}
               </button>
-            </div>
-          </div>
-        </Modal>
-      )}
-
-      {/* --- MODAL: 30-DAY HISTORICAL TREND FOR KPI CARDS --- */}
-      {trendModalMetric && (
-        <Modal
-          title={`30-Day Evolution: ${
-            trendModalMetric === "requests" ? "Total Requests" :
-            trendModalMetric === "rate" ? "Avg Requests / Min" :
-            trendModalMetric === "clients" ? "Unique Clients" :
-            trendModalMetric === "searches" ? "Catalog Searches" :
-            trendModalMetric === "titiler_renders" ? "Dynamic Tile Renders" :
-            trendModalMetric === "titiler_rate" ? "Avg Tile Renders / Min" :
-            trendModalMetric === "titiler_layers" ? "Active Rendered Layers" :
-            trendModalMetric === "tipg_queries" ? "Vector Feature Queries" :
-            trendModalMetric === "tipg_rate" ? "Avg Vector Queries / Min" :
-            "Active Vector Collections"
-          }`}
-          onHide={() => setTrendModalMetric(null)}
-        >
-          <div className="p-5 max-h-[80vh] overflow-y-auto space-y-4">
-            <div className="flex justify-between items-center bg-gray-50 p-3 rounded-lg border border-gray-200">
-              <div>
-                <p className="text-xs font-semibold text-gray-700">Historical Evolution (Cold Storage)</p>
-                <p className="text-[11px] text-gray-500">
-                  Daily trends across partitioned Parquet archives stored in S3.
-                </p>
-              </div>
-              <span className={`text-xs font-mono font-bold px-2.5 py-1 rounded border ${
-                trendModalMetric.startsWith("titiler")
-                  ? "bg-cyan-50 text-cyan-800 border-cyan-200"
-                  : trendModalMetric.startsWith("tipg")
-                  ? "bg-emerald-50 text-emerald-800 border-emerald-200"
-                  : "bg-blue-50 text-[#004170] border-blue-200"
-              }`}>
-                30-Day View
-              </span>
-            </div>
-
-            <div className="h-64 w-full bg-white p-3 border border-gray-200 rounded-lg">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={dailyHistory.map(d => {
-                    const stacReqs = (d.stac?.status2xx || 0) + (d.stac?.status3xx || 0) + (d.stac?.status4xx || 0) + (d.stac?.status5xx || 0);
-                    return {
-                      time: d.label,
-                      date: d.date,
-                      val:
-                        trendModalMetric === "requests" ? stacReqs :
-                        trendModalMetric === "rate" ? Number((stacReqs / 1440).toFixed(2)) :
-                        trendModalMetric === "clients" ? (d.stac?.collections ? Object.keys(d.stac.collections).length : 0) :
-                        trendModalMetric === "searches" ? (d.stac?.searches || 0) :
-                        trendModalMetric === "titiler_renders" ? (d.titiler?.renders || 0) :
-                        trendModalMetric === "titiler_rate" ? Number(((d.titiler?.renders || 0) / 1440).toFixed(2)) :
-                        trendModalMetric === "titiler_layers" ? (d.titiler?.layers ? Object.keys(d.titiler.layers).length : 0) :
-                        trendModalMetric === "tipg_queries" ? (d.tipg?.queries || 0) :
-                        trendModalMetric === "tipg_rate" ? Number(((d.tipg?.queries || 0) / 1440).toFixed(2)) :
-                        (d.tipg?.collections ? Object.keys(d.tipg.collections).length : 0)
-                    };
-                  })}
-                  margin={{ top: 10, right: 20, left: -10, bottom: 5 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="time" tick={{ fontSize: 10 }} />
-                  <YAxis allowDecimals={trendModalMetric.includes("rate")} tick={{ fontSize: 10 }} width={40} />
-                  <Tooltip />
-                  <Bar
-                    dataKey="val"
-                    name={
-                      trendModalMetric === "requests" ? "Total Requests" :
-                      trendModalMetric === "rate" ? "Avg Req / Min" :
-                      trendModalMetric === "clients" ? "Clients (Est.)" :
-                      trendModalMetric === "searches" ? "Searches" :
-                      trendModalMetric === "titiler_renders" ? "Tile Renders" :
-                      trendModalMetric === "titiler_rate" ? "Avg Renders / Min" :
-                      trendModalMetric === "titiler_layers" ? "Layers" :
-                      trendModalMetric === "tipg_queries" ? "Feature Queries" :
-                      trendModalMetric === "tipg_rate" ? "Avg Queries / Min" :
-                      "Collections"
-                    }
-                    fill={
-                      trendModalMetric.startsWith("titiler") ? "#00a3e0" :
-                      trendModalMetric.startsWith("tipg") ? "#10b981" :
-                      "#004170"
-                    }
-                    radius={[4, 4, 0, 0]}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
             </div>
           </div>
         </Modal>

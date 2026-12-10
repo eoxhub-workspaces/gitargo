@@ -209,12 +209,12 @@ test("toggles error log range between 24h and 30d", async () => {
 
   await screen.findByRole("heading", { name: /Operations Dashboard/i });
 
-  const past30Btns = screen.getAllByRole("button", { name: /Past 30 Days \(Daily\)/i });
-  expect(past30Btns.length).toBe(3);
+  const past30Btns = screen.getAllByRole("button", { name: /^30d$/i });
+  expect(past30Btns.length).toBeGreaterThan(0);
   fireEvent.click(past30Btns[0]);
 
   await waitFor(() => {
-    expect(getSpy).toHaveBeenCalledWith(undefined, "30d");
+    expect(past30Btns[0].className).toContain("bg-[#004170]");
   });
 });
 
@@ -317,18 +317,17 @@ test("renders JupyterLab 30-Day historical trend chart with CPU and RAM toggles"
 
   await screen.findByRole("heading", { name: /Operations Dashboard/i });
 
-  expect(screen.getByText(/JupyterLab 30-Day Historical Trend/i)).toBeInTheDocument();
-  const cpuBtn = screen.getByRole("button", { name: /CPU Cores/i });
-  const ramBtn = screen.getByRole("button", { name: /RAM \(GB\)/i });
-  const sessBtn = screen.getByRole("button", { name: /Sessions/i });
+  expect(screen.getByText(/JupyterLab User Sessions/i)).toBeInTheDocument();
+  const cpuBtn = screen.getByRole("button", { name: /Allocated CPU:/i });
+  const ramBtn = screen.getByRole("button", { name: /Allocated Memory:/i });
+  const sessBtn = screen.getByRole("button", { name: /Sessions:/i });
 
   expect(cpuBtn).toBeInTheDocument();
   expect(ramBtn).toBeInTheDocument();
   expect(sessBtn).toBeInTheDocument();
 
   fireEvent.click(cpuBtn);
-  expect(cpuBtn.className).toContain("bg-indigo-600");
-
-  fireEvent.click(ramBtn);
-  expect(ramBtn.className).toContain("bg-indigo-600");
+  await waitFor(() => {
+    expect(cpuBtn.className).toContain("ring-2");
+  });
 });

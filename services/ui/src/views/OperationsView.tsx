@@ -10,6 +10,7 @@ import {
 } from "../utils/api";
 import Spinner from "../components/global/Spinner";
 import Modal from "../components/Modal";
+import MetricChartCard from "../components/MetricChartCard";
 import toast from "react-hot-toast";
 import {
   ShieldExclamationIcon,
@@ -86,47 +87,54 @@ const simplifyPodName = (podName: string) => {
 export const OperationsView: React.FC = () => {
   const [data, setData] = useState<OperationsTelemetryResponse | null>(null);
   const [loading, setLoading] = useState(true);
-  const [errorRange, setErrorRange] = useState<"24h" | "30d">("24h");
+
+  // Isolated Time Ranges per chart
+  const [errorsTimeRange, setErrorsTimeRange] = useState<"24h" | "30d">("24h");
+  const [latencyTimeRange, setLatencyTimeRange] = useState<"24h" | "30d">("24h");
+  const [egressTimeRange, setEgressTimeRange] = useState<"24h" | "30d">("24h");
+  const [jupyterTimeRange, setJupyterTimeRange] = useState<"24h" | "30d">("30d");
+
+  // In-place Active Metrics per chart
+  const [errorsActiveMetric, setErrorsActiveMetric] = useState<"errors" | "rate">("errors");
+  const [latencyActiveMetric, setLatencyActiveMetric] = useState<"latency">("latency");
+  const [egressActiveMetric, setEgressActiveMetric] = useState<"egress" | "rate">("egress");
+  const [jupyterMetricMode, setJupyterMetricMode] = useState<"sessions" | "cpu" | "mem" | "gpus">("sessions");
+  const [vulnsActiveMetric, setVulnsActiveMetric] = useState<"all" | "critical" | "high" | "medium" | "low">("critical");
+
+  // Collapsible States per chart
+  const [errorsCollapsed, setErrorsCollapsed] = useState(false);
+  const [latencyCollapsed, setLatencyCollapsed] = useState(false);
+  const [egressCollapsed, setEgressCollapsed] = useState(false);
+  const [vulnsCollapsed, setVulnsCollapsed] = useState(false);
+  const [jupyterCollapsed, setJupyterCollapsed] = useState(false);
+
   const [activeModal, setActiveModal] = useState<"pods" | "crashes" | "certs" | "resources" | "vulns" | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
   const [reportModalOpen, setReportModalOpen] = useState(false);
   const [reportData, setReportData] = useState<OperationsReportResponse | null>(null);
   const [selectedQuarter, setSelectedQuarter] = useState<string>("Q4 2026");
   const [copied, setCopied] = useState(false);
-  const [rangeLoading, setRangeLoading] = useState(false);
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingHistoric, setClearingHistoric] = useState(false);
-  const [jupyterMetricMode, setJupyterMetricMode] = useState<"sessions" | "cpu" | "mem">("sessions");
 
-  const fetchData = useCallback(async (range = errorRange) => {
+  const fetchData = useCallback(async () => {
     try {
-      const res = await getOperationsTelemetry(undefined, range);
+      const res = await getOperationsTelemetry(undefined, "24h");
       setData(res);
     } catch (err: any) {
       toast.error(err.message || "Failed to load operations telemetry");
     } finally {
       setLoading(false);
     }
-  }, [errorRange]);
+  }, []);
 
   useEffect(() => {
-    fetchData(errorRange);
+    fetchData();
     const interval = setInterval(() => {
-      fetchData(errorRange);
+      fetchData();
     }, 30000); // 30s auto-refresh
     return () => clearInterval(interval);
-  }, [fetchData, errorRange]);
-
-  const handleRangeChange = async (newRange: "24h" | "30d") => {
-    if (newRange === errorRange) return;
-    setErrorRange(newRange);
-    setRangeLoading(true);
-    try {
-      await fetchData(newRange);
-    } finally {
-      setRangeLoading(false);
-    }
-  };
+  }, [fetchData]);
 
   const fetchReport = async (quarterStr: string) => {
     setReportLoading(true);
@@ -185,7 +193,7 @@ export const OperationsView: React.FC = () => {
           `Historic data deleted (${res.deletedCount} files). Re-sync initiated!`
         );
         setClearModalOpen(false);
-        await fetchData(errorRange);
+        await fetchData();
       } else {
         toast.error(res.reason || "Failed to clear historic data");
       }
@@ -236,6 +244,9 @@ export const OperationsView: React.FC = () => {
   const expiringCerts = certificates.filter((c) => c.isExpiringSoon || c.isExpired);
   const hasSpikes = resourceSpikes.length > 0;
   const hasCriticalVulns = (summary.vulnerabilities?.critical || 0) > 0;
+  const totalLogErrors = summary.totalErrors || 0;
+  const vulns = summary.vulnerabilities || { critical: 0, high: 0, medium: 0, low: 0 };
+  const totalVulns = (vulns.critical || 0) + (vulns.high || 0) + (vulns.medium || 0) + (vulns.low || 0);
 
   // Determine overall workspace health state
   const isCritical = failingPods.length > 0 || certificates.some((c) => c.isExpired);
@@ -304,13 +315,15 @@ export const OperationsView: React.FC = () => {
 
   // Formatting Loki data with per-pod curves, excluding "unknown"
   const rawHourlyData = data?.trends?.hourlyLogErrors;
-  const rawLogPoints = (rawHourlyData && "points" in rawHourlyData ? rawHourlyData.points : []) || [];
+  const rawDailyData = data?.trends?.dailyLogErrors;
+  const activeErrorSource = errorsTimeRange === "24h" ? rawHourlyData : (rawDailyData || rawHourlyData);
+  const rawLogPoints = (activeErrorSource && "points" in activeErrorSource ? activeErrorSource.points : []) || [];
   const logPoints = rawLogPoints.map((pt) => {
     const cleanPt = { ...pt };
     delete cleanPt.unknown;
     return cleanPt;
   });
-  const activeLogPods = ((rawHourlyData && "pods" in rawHourlyData ? rawHourlyData.pods : []) || []).filter(
+  const activeLogPods = ((activeErrorSource && "pods" in activeErrorSource ? activeErrorSource.pods : []) || []).filter(
     (p) => p && p !== "unknown"
   );
 
@@ -319,8 +332,11 @@ export const OperationsView: React.FC = () => {
     (d) => d.activePods > 0 || d.errorCount > 0 || d.restartCount > 0 || d.vulnerabilities?.critical > 0
   );
 
-  // Latency trends points from trends.latencyTrend or mapped from dailyHistory
-  const rawLatencyPoints = (data?.trends as any)?.latencyTrend?.points || [];
+  // Latency trends points from trends.latencyTrend (24h) or trends.dailyLatency (30d)
+  const activeLatencySource = latencyTimeRange === "24h"
+    ? (data?.trends as any)?.latencyTrend
+    : ((data?.trends as any)?.dailyLatency || (data?.trends as any)?.latencyTrend);
+  const rawLatencyPoints = activeLatencySource?.points || [];
   const latencyPoints = rawLatencyPoints.length > 0
     ? rawLatencyPoints
     : dailyHistory.map((d) => ({
@@ -328,7 +344,7 @@ export const OperationsView: React.FC = () => {
         timestamp: (d as any).timestamp || 0,
         avgLatency: d.avgResponseTimeMs || 0
       }));
-  const activeLatencyServices: string[] = ((data?.trends as any)?.latencyTrend?.services || []).filter(
+  const activeLatencyServices: string[] = (activeLatencySource?.services || []).filter(
     (s: string) => s && s !== "unknown"
   );
   const hasAnyRecordedLatency = latencyPoints.some((p: any) => {
@@ -338,9 +354,15 @@ export const OperationsView: React.FC = () => {
     }
     return false;
   });
+  const avgClusterLatency = latencyPoints.length > 0
+    ? latencyPoints.reduce((sum: number, p: any) => sum + (Number(p.avgLatency) || 0), 0) / latencyPoints.length
+    : 0;
 
-  // NetObserv eBPF external egress points
-  const rawEgressPoints = (data?.trends as any)?.egressTrend?.points || [];
+  // NetObserv eBPF external egress points (24h vs 30d)
+  const activeEgressSource = egressTimeRange === "24h"
+    ? (data?.trends as any)?.egressTrend
+    : ((data?.trends as any)?.dailyEgress || (data?.trends as any)?.egressTrend);
+  const rawEgressPoints = activeEgressSource?.points || [];
   const egressPoints = rawEgressPoints.length > 0
     ? rawEgressPoints
     : dailyHistory.map((d) => ({
@@ -348,7 +370,7 @@ export const OperationsView: React.FC = () => {
         timestamp: (d as any).timestamp || 0,
         totalEgressBytes: (d as any).totalEgressBytes || 0
       }));
-  const activeEgressWorkloads: string[] = ((data?.trends as any)?.egressTrend?.workloads || []).filter(
+  const activeEgressWorkloads: string[] = (activeEgressSource?.workloads || []).filter(
     (w: string) => w && w !== "unknown"
   );
   const hasAnyRecordedEgress = egressPoints.some((p: any) => {
@@ -358,6 +380,10 @@ export const OperationsView: React.FC = () => {
     }
     return false;
   });
+  const totalEgressBytes = egressPoints.reduce(
+    (sum: number, p: any) => sum + (Number(p.totalEgressBytes) || 0),
+    0
+  );
 
   return (
     <div className="p-6 max-w-7xl mx-auto space-y-6 overflow-y-auto">
@@ -565,52 +591,31 @@ export const OperationsView: React.FC = () => {
       </div>
 
       {/* Unified Log Errors & Anomalies Chart */}
-      <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-3 border-b border-gray-100">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">
-              Log Error Surges by Workload ({errorRange === "24h" ? "Past 24 Hours" : "Past 30 Days"})
-            </h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              {errorRange === "24h"
-                ? "Hourly error log counts grouped by microservice, pinpointing exactly which service caused spikes."
-                : "Daily historical error log occurrences over the past 30 days extracted from Loki retention."}
-            </p>
-          </div>
-
-          <div className="inline-flex rounded-md shadow-sm">
-            <button
-              onClick={() => handleRangeChange("24h")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-l-md border ${
-                errorRange === "24h"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 24 Hours (Hourly)
-            </button>
-            <button
-              onClick={() => handleRangeChange("30d")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-r-md border-t border-r border-b ${
-                errorRange === "30d"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 30 Days (Daily)
-            </button>
-          </div>
-        </div>
-
-        <div className="relative h-72 w-full">
-          {rangeLoading && (
-            <div className="absolute inset-0 bg-white/70 backdrop-blur-sm z-10 flex flex-col items-center justify-center space-y-2">
-              <Spinner />
-              <span className="text-xs text-gray-500 font-medium">
-                Loading {errorRange === "24h" ? "hourly" : "30-day"} error trends...
-              </span>
-            </div>
-          )}
+      <MetricChartCard
+        title="Pod Log Errors & Anomaly Surges"
+        subtitle="Error log counts grouped by microservice, pinpointing exactly which service caused spikes"
+        iconColor="#e11d48"
+        icon={<ExclamationTriangleIcon className="h-4 w-4" />}
+        badge={{
+          text: totalLogErrors > 0 ? `${totalLogErrors} Errors` : "Healthy",
+          variant: totalLogErrors > 0 ? "danger" : "success"
+        }}
+        summaryCount={totalLogErrors.toLocaleString()}
+        summaryLabel="errors"
+        isCollapsed={errorsCollapsed}
+        onCollapseChange={setErrorsCollapsed}
+        hasRangeToggle={true}
+        timeRange={errorsTimeRange}
+        onTimeRangeChange={setErrorsTimeRange}
+        metrics={[
+          { id: "errors", label: "Log Errors", value: totalLogErrors.toLocaleString(), color: "#e11d48" },
+          { id: "rate", label: "Error Rate", value: `${(totalLogErrors / (errorsTimeRange === "30d" ? 43200 : 1440)).toFixed(2)}/min`, color: "#f59e0b" }
+        ]}
+        activeMetric={errorsActiveMetric}
+        onSelectMetric={(m) => setErrorsActiveMetric(m as any)}
+        borderClassName="border-rose-100"
+      >
+        <div className="h-72 w-full pt-1">
           {logPoints.length > 0 ? (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={logPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
@@ -671,55 +676,33 @@ export const OperationsView: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </MetricChartCard>
 
       {/* Service Latency & Response Times Chart */}
-      <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-3 border-b border-gray-100">
-          <div>
-            <h2 className="text-base font-bold text-gray-900">
-              Service Response Latency &amp; Ping ({errorRange === "24h" ? "Past 24 Hours" : "Past 30 Days"})
-            </h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              {errorRange === "24h"
-                ? "Hourly ingress round-trip response latency per microservice extracted from Traefik."
-                : "Daily historical service response times recorded in long-term Parquet cold storage."}
-            </p>
-          </div>
-
-          <div className="inline-flex rounded-md shadow-sm">
-            <button
-              onClick={() => handleRangeChange("24h")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-l-md border ${
-                errorRange === "24h"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 24 Hours (Hourly)
-            </button>
-            <button
-              onClick={() => handleRangeChange("30d")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-r-md border-t border-r border-b ${
-                errorRange === "30d"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 30 Days (Daily)
-            </button>
-          </div>
-        </div>
-
-        <div className="relative h-64 w-full">
-          {rangeLoading && (
-            <div className="absolute inset-0 bg-white/70 backdrop-blur-sm z-10 flex flex-col items-center justify-center space-y-2">
-              <Spinner />
-              <span className="text-xs text-gray-500 font-medium">
-                Loading {errorRange === "24h" ? "hourly" : "30-day"} latency trends...
-              </span>
-            </div>
-          )}
+      <MetricChartCard
+        title="Service Response Latency & Ping"
+        subtitle="Ingress round-trip response latency per microservice tracked from Traefik"
+        iconColor="#0284c7"
+        icon={<ClockIcon className="h-4 w-4" />}
+        badge={{
+          text: avgClusterLatency > 500 ? "High Latency" : "Normal",
+          variant: avgClusterLatency > 500 ? "warning" : "success"
+        }}
+        summaryCount={`${avgClusterLatency.toFixed(1)} ms`}
+        summaryLabel="avg latency"
+        isCollapsed={latencyCollapsed}
+        onCollapseChange={setLatencyCollapsed}
+        hasRangeToggle={true}
+        timeRange={latencyTimeRange}
+        onTimeRangeChange={setLatencyTimeRange}
+        metrics={[
+          { id: "latency", label: "Avg Latency", value: `${avgClusterLatency.toFixed(1)} ms`, color: "#0284c7" }
+        ]}
+        activeMetric={latencyActiveMetric}
+        onSelectMetric={(m) => setLatencyActiveMetric(m as any)}
+        borderClassName="border-sky-100"
+      >
+        <div className="h-64 w-full pt-1">
           {hasAnyRecordedLatency ? (
             <ResponsiveContainer width="100%" height="100%">
               <LineChart data={latencyPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
@@ -797,12 +780,12 @@ export const OperationsView: React.FC = () => {
             <div className="flex flex-col items-center justify-center h-full text-center p-6 space-y-2">
               <ClockIcon className="h-8 w-8 text-gray-300" />
               <p className="text-xs font-semibold text-gray-600">
-                {errorRange === "30d"
+                {latencyTimeRange === "30d"
                   ? "No historical response latency recorded in cold storage"
                   : "No active HTTP response latency recorded in the last 24 hours"}
               </p>
               <p className="text-[11px] text-gray-400 max-w-md">
-                {errorRange === "30d" ? (
+                {latencyTimeRange === "30d" ? (
                   <>
                     Historical Parquet files in S3 were created before latency tracking was introduced, or services were idle. Click{" "}
                     <span className="font-semibold text-rose-600">&quot;Clear Historic Data&quot;</span> in the header to re-extract cold storage partitions with daily service latency metrics.
@@ -814,58 +797,31 @@ export const OperationsView: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </MetricChartCard>
 
       {/* Cluster External Network Egress (NetObserv eBPF) */}
-      <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-3 border-b border-gray-100">
-          <div>
-            <div className="flex items-center space-x-2">
-              <h2 className="text-base font-bold text-gray-900">
-                Cluster External Network Egress ({errorRange === "24h" ? "Past 24 Hours" : "Past 30 Days"})
-              </h2>
-              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">
-                NetObserv eBPF
-              </span>
-            </div>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Outbound egress traffic to destinations outside the cluster CIDRs by source workload.
-            </p>
-          </div>
-
-          <div className="inline-flex rounded-md shadow-sm">
-            <button
-              onClick={() => handleRangeChange("24h")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-l-md border ${
-                errorRange === "24h"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 24 Hours (Hourly)
-            </button>
-            <button
-              onClick={() => handleRangeChange("30d")}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-r-md border-t border-r border-b ${
-                errorRange === "30d"
-                  ? "bg-[#004170] text-white border-[#004170]"
-                  : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-              }`}
-            >
-              Past 30 Days (Daily)
-            </button>
-          </div>
-        </div>
-
-        <div className="relative h-64 w-full">
-          {rangeLoading && (
-            <div className="absolute inset-0 bg-white/70 backdrop-blur-sm z-10 flex flex-col items-center justify-center space-y-2">
-              <Spinner />
-              <span className="text-xs text-gray-500 font-medium">
-                Loading {errorRange === "24h" ? "hourly" : "30-day"} egress trends...
-              </span>
-            </div>
-          )}
+      <MetricChartCard
+        title="Cluster External Network Egress"
+        subtitle="Outbound network byte transfer from cluster pods to internet and external services"
+        iconColor="#6366f1"
+        icon={<GlobeAltIcon className="h-4 w-4" />}
+        badge={{ text: "NetObserv eBPF", variant: "info" }}
+        summaryCount={formatBytes(totalEgressBytes)}
+        summaryLabel="total egress"
+        isCollapsed={egressCollapsed}
+        onCollapseChange={setEgressCollapsed}
+        hasRangeToggle={true}
+        timeRange={egressTimeRange}
+        onTimeRangeChange={setEgressTimeRange}
+        metrics={[
+          { id: "egress", label: "Total Egress", value: formatBytes(totalEgressBytes), color: "#6366f1" },
+          { id: "rate", label: "Avg Rate", value: `${(totalEgressBytes / (egressTimeRange === "30d" ? 2592000 : 86400) / 1024).toFixed(1)} KB/s`, color: "#0d9488" }
+        ]}
+        activeMetric={egressActiveMetric}
+        onSelectMetric={(m) => setEgressActiveMetric(m as any)}
+        borderClassName="border-indigo-100"
+      >
+        <div className="h-64 w-full pt-1">
           {hasAnyRecordedEgress ? (
             <ResponsiveContainer width="100%" height="100%">
               <BarChart data={egressPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
@@ -937,12 +893,12 @@ export const OperationsView: React.FC = () => {
             <div className="flex flex-col items-center justify-center h-full text-center p-6 space-y-2">
               <GlobeAltIcon className="h-8 w-8 text-gray-300" />
               <p className="text-xs font-semibold text-gray-600">
-                {errorRange === "30d"
+                {egressTimeRange === "30d"
                   ? "No historical external egress recorded in cold storage"
                   : "No external egress traffic detected in the last 24 hours"}
               </p>
               <p className="text-[11px] text-gray-400 max-w-md">
-                {errorRange === "30d" ? (
+                {egressTimeRange === "30d" ? (
                   <>
                     Daily Parquet archives currently in S3 do not have egress data. Click{" "}
                     <span className="font-semibold text-rose-600">&quot;Clear Historic Data&quot;</span> in the header to re-archive cold storage partitions with NetObserv eBPF egress metrics.
@@ -954,18 +910,36 @@ export const OperationsView: React.FC = () => {
             </div>
           )}
         </div>
-      </div>
+      </MetricChartCard>
 
       {/* Vulnerability Evolution (Only displayed when real historical data exists) */}
       {dailyHistory.length > 0 && (
-        <div className="bg-white p-5 rounded-lg border border-gray-200 shadow-sm space-y-4">
-          <div className="border-b border-gray-100 pb-3">
-            <h2 className="text-base font-bold text-gray-900">Vulnerability Evolution (Recorded History)</h2>
-            <p className="text-xs text-gray-500 mt-0.5">
-              Historical evolution of Critical and High security vulnerabilities over recorded daily archives.
-            </p>
-          </div>
-          <div className="h-60 w-full">
+        <MetricChartCard
+          title="Container Security Vulnerabilities (Recorded History)"
+          subtitle="Historical evolution of Critical, High, Medium, and Low security vulnerabilities over daily scans"
+          iconColor="#e11d48"
+          icon={<ShieldExclamationIcon className="h-4 w-4" />}
+          badge={{
+            text: vulns.critical > 0 ? `${vulns.critical} Critical` : "No Critical",
+            variant: vulns.critical > 0 ? "danger" : "success"
+          }}
+          summaryCount={totalVulns.toLocaleString()}
+          summaryLabel="vulnerabilities"
+          isCollapsed={vulnsCollapsed}
+          onCollapseChange={setVulnsCollapsed}
+          hasRangeToggle={false}
+          metrics={[
+            { id: "all", label: "Total", value: totalVulns, color: "#475569" },
+            { id: "critical", label: "Critical", value: vulns.critical, color: "#dc2626" },
+            { id: "high", label: "High", value: vulns.high, color: "#ea580c" },
+            { id: "medium", label: "Medium", value: vulns.medium, color: "#ca8a04" },
+            { id: "low", label: "Low", value: vulns.low, color: "#2563eb" }
+          ]}
+          activeMetric={vulnsActiveMetric}
+          onSelectMetric={(m) => setVulnsActiveMetric(m as any)}
+          borderClassName="border-rose-100"
+        >
+          <div className="h-60 w-full pt-1">
             <ResponsiveContainer width="100%" height="100%">
               <AreaChart data={dailyHistory} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <defs>
@@ -982,226 +956,169 @@ export const OperationsView: React.FC = () => {
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
                 <Tooltip />
-                <Area
-                  type="monotone"
-                  dataKey="vulnerabilities.critical"
-                  name="Critical CVEs"
-                  stroke="#e11d48"
-                  fillOpacity={1}
-                  fill="url(#critGrad)"
-                />
-                <Area
-                  type="monotone"
-                  dataKey="vulnerabilities.high"
-                  name="High CVEs"
-                  stroke="#f97316"
-                  fillOpacity={1}
-                  fill="url(#highGrad)"
-                />
+                {(vulnsActiveMetric === "all" || vulnsActiveMetric === "critical") && (
+                  <Area
+                    type="monotone"
+                    dataKey="vulnerabilities.critical"
+                    name="Critical CVEs"
+                    stroke="#e11d48"
+                    fillOpacity={1}
+                    fill="url(#critGrad)"
+                  />
+                )}
+                {(vulnsActiveMetric === "all" || vulnsActiveMetric === "high") && (
+                  <Area
+                    type="monotone"
+                    dataKey="vulnerabilities.high"
+                    name="High CVEs"
+                    stroke="#f97316"
+                    fillOpacity={1}
+                    fill="url(#highGrad)"
+                  />
+                )}
+                {(vulnsActiveMetric === "all" || vulnsActiveMetric === "medium") && (
+                  <Area
+                    type="monotone"
+                    dataKey="vulnerabilities.medium"
+                    name="Medium CVEs"
+                    stroke="#ca8a04"
+                    fillOpacity={0.3}
+                    fill="#fef08a"
+                  />
+                )}
+                {(vulnsActiveMetric === "all" || vulnsActiveMetric === "low") && (
+                  <Area
+                    type="monotone"
+                    dataKey="vulnerabilities.low"
+                    name="Low CVEs"
+                    stroke="#2563eb"
+                    fillOpacity={0.3}
+                    fill="#bfdbfe"
+                  />
+                )}
               </AreaChart>
             </ResponsiveContainer>
           </div>
-        </div>
+        </MetricChartCard>
       )}
 
       {/* ============================================================ */}
       {/* --- VISUAL GROUP: JUPYTERLAB USER SESSIONS --- */}
       {/* ============================================================ */}
-      <div className="border border-indigo-200 bg-indigo-50/20 rounded-xl p-5 space-y-4">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-indigo-100 pb-3">
-          <div className="flex items-center space-x-2.5">
-            <div className="p-2 bg-indigo-600 rounded-lg text-white">
+      {jupyterSessions.length === 0 && jupyterPoints.length === 0 ? (
+        <div className="bg-white border border-dashed border-gray-300 rounded-xl p-5 flex items-center justify-between shadow-2xs">
+          <div className="flex items-center space-x-3">
+            <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
               <CommandLineIcon className="h-5 w-5" />
             </div>
             <div>
-              <h2 className="text-base font-bold text-gray-900">JupyterLab User Sessions (JupyterHub)</h2>
-              <p className="text-xs text-gray-500">
-                Interactive computing environments spawned by users inside workspace namespace
+              <h4 className="text-xs font-semibold text-gray-700">No Active JupyterLab Sessions</h4>
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                No interactive worker pods (jupyter-*-worker) currently running in this namespace.
               </p>
             </div>
           </div>
-          <span
-            className={`text-xs px-2.5 py-1 rounded font-semibold ${
-              jupyterSessions.length > 0
-                ? "bg-emerald-100 text-emerald-800"
-                : "bg-gray-100 text-gray-600"
-            }`}
-          >
-            {jupyterSessions.length > 0
-              ? `${jupyterSessions.length} Active ${jupyterSessions.length === 1 ? "Session" : "Sessions"}`
-              : "Idle / No Sessions"}
+          <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
+            Idle
           </span>
         </div>
+      ) : (
+        <MetricChartCard
+          title="JupyterLab User Sessions (JupyterHub)"
+          subtitle="Interactive computing environments spawned by users inside workspace namespace"
+          iconColor="#4f46e5"
+          icon={<CommandLineIcon className="h-4 w-4" />}
+          badge={{
+            text: jupyterSessions.length > 0 ? `${jupyterSessions.length} Active ${jupyterSessions.length === 1 ? "Session" : "Sessions"}` : "Idle",
+            variant: jupyterSessions.length > 0 ? "success" : "neutral"
+          }}
+          summaryCount={jupyterSessions.length}
+          summaryLabel="sessions"
+          isCollapsed={jupyterCollapsed}
+          onCollapseChange={setJupyterCollapsed}
+          hasRangeToggle={true}
+          timeRange={jupyterTimeRange}
+          onTimeRangeChange={setJupyterTimeRange}
+          metrics={[
+            { id: "sessions", label: "Sessions", value: jupyterSessions.length, color: "#4f46e5" },
+            { id: "cpu", label: "Allocated CPU", value: allocatedCpuText, color: "#0284c7" },
+            { id: "mem", label: "Allocated Memory", value: allocatedMemText, color: "#10b981" },
+            { id: "gpus", label: "Active GPUs", value: totalGpus, color: "#8b5cf6" }
+          ]}
+          activeMetric={jupyterMetricMode}
+          onSelectMetric={(m) => setJupyterMetricMode(m as any)}
+          borderClassName="border-indigo-100"
+          bottomContent={
+            jupyterSessions.length > 0 ? (
+              <div className="bg-white rounded-lg border border-gray-200 shadow-2xs overflow-hidden pt-1">
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200 text-xs">
+                    <thead className="bg-gray-50 font-semibold text-gray-600 uppercase">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left">User / Worker Pod</th>
+                        <th className="px-4 py-2.5 text-left">Status</th>
+                        <th className="px-4 py-2.5 text-left">Allocated Resources</th>
+                        <th className="px-4 py-2.5 text-left">Live Usage</th>
+                        <th className="px-4 py-2.5 text-left">Image Version</th>
+                        <th className="px-4 py-2.5 text-left">Session Uptime</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 bg-white">
+                      {jupyterSessions.map((session, idx) => {
+                        const username = session.jupyter_user || session.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, "$1");
+                        const memText = session.memory_request || session.memory_limit
+                          ? `${session.memory_request || "0"} / ${session.memory_limit || "unlimited"}`
+                          : "Default";
+                        const cpuText = session.cpu_request || session.cpu_limit
+                          ? `${session.cpu_request || "0"} / ${session.cpu_limit || "unlimited"}`
+                          : "Default";
+                        const gpuText = session.gpu_limit && session.gpu_limit !== "0" ? ` • ${session.gpu_limit} GPU` : "";
 
-        {jupyterSessions.length === 0 ? (
-          <div className="bg-white border border-dashed border-gray-300 rounded-lg p-5 flex items-center justify-between">
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-gray-100 rounded-lg text-gray-400">
-                <CommandLineIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <h4 className="text-xs font-semibold text-gray-700">No Active JupyterLab Sessions</h4>
-                <p className="text-[11px] text-gray-400 mt-0.5">
-                  No interactive worker pods (jupyter-*-worker) currently running in this namespace.
-                </p>
-              </div>
-            </div>
-            <span className="text-xs px-2.5 py-1 rounded bg-gray-100 text-gray-500 font-medium">
-              Idle
-            </span>
-          </div>
-        ) : (
-          <div className="space-y-4">
-            {/* KPI Cards */}
-            <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Active Sessions</span>
-                <p className="text-2xl font-bold text-indigo-700 mt-1">{jupyterSessions.length}</p>
-                <p className="text-xs text-gray-400 mt-0.5">
-                  {uniqueJupyterUsers} unique {uniqueJupyterUsers === 1 ? "user" : "users"}
-                </p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Allocated Memory</span>
-                <p className="text-sm font-bold text-gray-900 mt-1 truncate" title={allocatedMemText}>
-                  {allocatedMemText}
-                </p>
-                <p className="text-xs text-gray-400 mt-0.5">Requests / Limits</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">Allocated CPU</span>
-                <p className="text-sm font-bold text-gray-900 mt-1 truncate" title={allocatedCpuText}>
-                  {allocatedCpuText}
-                </p>
-                <p className="text-xs text-gray-400 mt-0.5">Requests / Limits</p>
-              </div>
-              <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm">
-                <span className="text-xs font-semibold text-gray-500 uppercase tracking-wider block">GPU Acceleration</span>
-                <p className="text-lg font-bold text-purple-700 mt-1">
-                  {totalGpus > 0 ? `${totalGpus} GPU${totalGpus > 1 ? "s" : ""}` : "None"}
-                </p>
-                <p className="text-xs text-gray-400 mt-0.5">Dedicated accelerators</p>
-              </div>
-            </div>
-
-            {/* Sessions Table */}
-            <div className="bg-white rounded-lg border border-gray-200 shadow-sm overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="min-w-full divide-y divide-gray-200 text-xs">
-                  <thead className="bg-gray-50 font-semibold text-gray-600 uppercase">
-                    <tr>
-                      <th className="px-4 py-3 text-left">User / Worker Pod</th>
-                      <th className="px-4 py-3 text-left">Status</th>
-                      <th className="px-4 py-3 text-left">Allocated Resources</th>
-                      <th className="px-4 py-3 text-left">Live Usage</th>
-                      <th className="px-4 py-3 text-left">Image Version</th>
-                      <th className="px-4 py-3 text-left">Session Uptime</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-200 bg-white">
-                    {jupyterSessions.map((session, idx) => {
-                      const username = session.jupyter_user || session.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, "$1");
-                      const memText = session.memory_request || session.memory_limit
-                        ? `${session.memory_request || "0"} / ${session.memory_limit || "unlimited"}`
-                        : "Default";
-                      const cpuText = session.cpu_request || session.cpu_limit
-                        ? `${session.cpu_request || "0"} / ${session.cpu_limit || "unlimited"}`
-                        : "Default";
-                      const gpuText = session.gpu_limit && session.gpu_limit !== "0" ? ` • ${session.gpu_limit} GPU` : "";
-
-                      return (
-                        <tr key={idx} className="hover:bg-gray-50 transition-colors">
-                          <td className="px-4 py-3">
-                            <span className="font-bold text-indigo-900 block">{username}</span>
-                            <span className="text-[11px] font-mono text-gray-400 truncate max-w-xs block" title={session.pod}>
-                              {session.pod}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                session.status === "Running"
-                                  ? "bg-emerald-100 text-emerald-800"
-                                  : "bg-amber-100 text-amber-800"
-                              }`}
-                            >
-                              {session.status}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 font-mono text-gray-700">
-                            <div>CPU: {cpuText}</div>
-                            <div>RAM: {memText}{gpuText}</div>
-                          </td>
-                          <td className="px-4 py-3 font-mono text-gray-700">
-                            <div>{session.cpu_usage_cores.toFixed(2)} cores</div>
-                            <div>{formatBytes(session.memory_usage_bytes)}</div>
-                          </td>
-                          <td className="px-4 py-3 text-gray-600 font-mono text-[11px] max-w-xs truncate" title={session.image_version || "default"}>
-                            {session.image_version ? session.image_version.split("/").pop() : "default"}
-                          </td>
-                          <td className="px-4 py-3 text-gray-600 font-medium">
-                            {formatUptime(session.uptime_seconds)}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* 30-Day Jupyter Sessions & Resource Evolution Chart - ALWAYS VISIBLE */}
-        {jupyterPoints.length > 0 && (
-          <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-              <div>
-                <h4 className="text-xs font-semibold text-gray-700 uppercase">
-                  JupyterLab 30-Day Historical Trend (Cold Parquet Storage)
-                </h4>
-                <p className="text-[11px] text-gray-400">
-                  Historical evolution of user notebook sessions and allocated Kubernetes compute resources.
-                </p>
-              </div>
-              <div className="inline-flex rounded-md shadow-sm border border-gray-300 bg-white p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setJupyterMetricMode("sessions")}
-                  className={`px-2.5 py-1 text-xs font-medium rounded ${
-                    jupyterMetricMode === "sessions"
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  Sessions
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setJupyterMetricMode("cpu")}
-                  className={`px-2.5 py-1 text-xs font-medium rounded ${
-                    jupyterMetricMode === "cpu"
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  CPU Cores
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setJupyterMetricMode("mem")}
-                  className={`px-2.5 py-1 text-xs font-medium rounded ${
-                    jupyterMetricMode === "mem"
-                      ? "bg-indigo-600 text-white shadow-sm"
-                      : "text-gray-600 hover:text-gray-900"
-                  }`}
-                >
-                  RAM (GB)
-                </button>
-              </div>
-            </div>
-
-            <div className="h-44 w-full">
+                        return (
+                          <tr key={idx} className="hover:bg-gray-50 transition-colors">
+                            <td className="px-4 py-2.5">
+                              <span className="font-bold text-indigo-900 block">{username}</span>
+                              <span className="text-[11px] font-mono text-gray-400 truncate max-w-xs block" title={session.pod}>
+                                {session.pod}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
+                                  session.status === "Running"
+                                    ? "bg-emerald-100 text-emerald-800"
+                                    : "bg-amber-100 text-amber-800"
+                                }`}
+                              >
+                                {session.status}
+                              </span>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-gray-700">
+                              <div>CPU: {cpuText}</div>
+                              <div>RAM: {memText}{gpuText}</div>
+                            </td>
+                            <td className="px-4 py-2.5 font-mono text-gray-700">
+                              <div>{session.cpu_usage_cores.toFixed(2)} cores</div>
+                              <div>{formatBytes(session.memory_usage_bytes)}</div>
+                            </td>
+                            <td className="px-4 py-2.5 text-gray-600 font-mono text-[11px] max-w-xs truncate" title={session.image_version || "default"}>
+                              {session.image_version ? session.image_version.split("/").pop() : "default"}
+                            </td>
+                            <td className="px-4 py-2.5 text-gray-600 font-medium">
+                              {formatUptime(session.uptime_seconds)}
+                            </td>
+                          </tr>
+                        );
+                        })}
+                        </tbody>
+                        </table>
+                        </div>
+                        </div>
+                        ) : null
+                        }
+                        >
+                        {jupyterPoints.length > 0 && (
+            <div className="h-44 w-full pt-1">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={jupyterPoints} margin={{ top: 5, right: 30, left: 10, bottom: 5 }}>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} />
@@ -1272,9 +1189,9 @@ export const OperationsView: React.FC = () => {
                 </BarChart>
               </ResponsiveContainer>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </MetricChartCard>
+      )}
 
       {/* --- POPUP MODAL 1: WORKLOAD FLEET INVENTORY & HEALTH --- */}
       {activeModal === "pods" && (

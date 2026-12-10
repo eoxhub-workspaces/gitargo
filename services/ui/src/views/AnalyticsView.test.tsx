@@ -56,7 +56,9 @@ test("renders Analytics Dashboard with applications usage statistics", async () 
   expect(screen.getByText(/Service Access Tracking/i)).toBeInTheDocument();
   expect(screen.getAllByText(/1,250/i).length).toBeGreaterThan(0);
   expect(screen.getByText(/eoAPI Geospatial Services Suite/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/Service (?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
+  await waitFor(() => {
+    expect(screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
+  });
 });
 
 test("handles Clear Historic Data confirmation modal in AnalyticsView", async () => {
@@ -243,10 +245,9 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
   await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
 
   expect(screen.getByText(/S3 File Browser & Public Downloads/i)).toBeInTheDocument();
-  expect(screen.getByText(/Total Presigned Downloads/i)).toBeInTheDocument();
+  expect(screen.getByText(/Downloads:/i)).toBeInTheDocument();
   expect(screen.getAllByText(/85/i).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/README\.txt/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Daily Presigned Downloads \(Last 30 Days\)/i)).toBeInTheDocument();
 });
 
 test("eoAPI block collapses when inactive and expands on click", async () => {
@@ -274,7 +275,7 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
 
   // Now shows the suite details and a Collapse button
   expect(await screen.findByText(/Collapse/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/Service (?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
+  expect(screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
 
   // Click to expand Matomo if second button exists
   if (expandBtns[1]) {
@@ -353,12 +354,12 @@ test("renders active Matomo section with 30-day activity chart and dual ranking 
 
   expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
   expect(screen.getByText(/Active Tracking/i)).toBeInTheDocument();
-  expect(screen.getByText(/Visits \(Sessions\)/i)).toBeInTheDocument();
-  expect(screen.getByText(/Total Pageviews/i)).toBeInTheDocument();
-  expect(screen.getByText(/Unique Visitors/i)).toBeInTheDocument();
+  expect(screen.getByText(/Visits:/i)).toBeInTheDocument();
+  expect(screen.getByText(/Pageviews:/i)).toBeInTheDocument();
+  expect(screen.getByText(/Unique Visitors:/i)).toBeInTheDocument();
   expect(screen.getByText(/Top Visited Pages \/ Paths/i)).toBeInTheDocument();
   expect(screen.getAllByText(/\/workflows/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Top Custom Client Events/i)).toBeInTheDocument();
+  expect(screen.getByText(/Top Custom (?:Client )?Events/i)).toBeInTheDocument();
   expect(screen.getAllByText(/WorkflowSubmission/i).length).toBeGreaterThan(0);
 });
 
@@ -413,26 +414,21 @@ test("toggles STAC access time range between 24h and 30d", async () => {
 
   await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
 
-  const btn24h = screen.getByRole("button", { name: /^24h$/i });
-  const btn30d = screen.getByRole("button", { name: /^30d$/i });
+  const btns24h = screen.getAllByRole("button", { name: /^24h$/i });
+  const btns30d = screen.getAllByRole("button", { name: /^30d$/i });
 
-  expect(btn24h).toBeInTheDocument();
-  expect(btn30d).toBeInTheDocument();
+  expect(btns24h.length).toBeGreaterThan(0);
+  expect(btns30d.length).toBeGreaterThan(0);
 
-  // Click 30d
-  btn30d.click();
+  // Click 30d on the STAC chart
+  btns30d[0].click();
+  // Verifies decoupled in-place switching without re-triggering global API fetch
   await waitFor(() => {
-    expect(getAnalyticsSpy).toHaveBeenCalledWith(undefined, "30d");
-  });
-
-  // Click 24h
-  btn24h.click();
-  await waitFor(() => {
-    expect(getAnalyticsSpy).toHaveBeenCalledWith(undefined, "24h");
+    expect(btns30d[0].className).toContain("bg-[#004170]");
   });
 });
 
-test("opens 30-day evolution modal when clicking a STAC KPI card", async () => {
+test("switches in-place metric view when clicking a STAC metric chip", async () => {
   vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
     summary: { totalRequests: 100, activeApps: 1, byAppType: {} },
     items: [],
@@ -470,12 +466,13 @@ test("opens 30-day evolution modal when clicking a STAC KPI card", async () => {
 
   await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
 
-  // Find the 'Avg Req / Min' card and click it
-  const avgReqCard = screen.getByText(/Avg Req \/ Min/i).closest("div");
-  expect(avgReqCard).toBeInTheDocument();
-  avgReqCard?.click();
+  // Find the 'Avg Rate:' button and click it
+  const avgRateBtn = (await screen.findByText(/Avg Rate:/i)).closest("button");
+  expect(avgRateBtn).toBeInTheDocument();
+  avgRateBtn?.click();
 
-  // Modal should open with historical trend title
-  expect(await screen.findByText(/30-Day Evolution: Avg Requests \/ Min/i)).toBeInTheDocument();
-  expect(screen.getByText(/Daily trends across partitioned Parquet archives/i)).toBeInTheDocument();
+  // Verify the button becomes active with ring styling and highlights in-place
+  await waitFor(() => {
+    expect(avgRateBtn?.className).toContain("ring-2");
+  });
 });

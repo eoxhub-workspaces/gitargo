@@ -1,8 +1,7 @@
-const { queryPrometheus, parsePrometheusValue } = require('../prometheusService');
 const { queryLokiRange, queryLokiInstant } = require('../lokiService');
 
-// Drops internal health probes, kube-probe, Go-http-client (blackbox/traefik probes), and ping endpoints
-const NOISE_FILTER = '!~ `(?i)(?:_mgmt/ping|healthz|readyz|livez|favicon\\.ico|kube-probe|Go-http-client)`';
+// Drops internal health probes, kube-probe, Go-http-client (blackbox/traefik probes), favicon, and CORS preflight OPTIONS requests
+const NOISE_FILTER = '!~ `(?i)(?:_mgmt/ping|healthz|readyz|livez|favicon\\.ico|kube-probe|Go-http-client|OPTIONS )`';
 
 /**
  * Plugin to extract granular analytics metrics for eoAPI services:
@@ -48,15 +47,17 @@ const eoapiPlugin = {
       })).filter(item => item.count > 0);
     };
 
+    const baseStream = `{namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER}`;
+
     // 1. STAC API (eoapi-stac) Granular Tracking via Loki
     try {
       // 1.1 Collection-specific access & CRUD operations (/collections/{collection}, /collections/{collection}/items, queryables)
-      const stacCollectionQuery = `sum by (collection, method) (count_over_time({namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?P<method>GET|POST|PUT|PATCH|DELETE) (?:(?:/api)?/stac)?/collections/(?P<collection>[a-zA-Z0-9_.-]+)" [${windowSec}s]))`;
+      const stacCollectionQuery = `sum by (collection, method) (count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+\` | regexp \`"(?P<method>[A-Z]+) (?:(?:/api)?/stac)?/collections/(?P<collection>[a-zA-Z0-9_.-]+)\` | collection != "" | collection != "collections" [${windowSec}s]))`;
       const stacCollData = await queryLokiInstant(stacCollectionQuery, endMs, LOKI_TIMEOUT).catch(() => null);
       for (const item of parseInstantResult(stacCollData)) {
         const collection = item.metric.collection;
-        const method = item.metric.method || 'GET';
-        if (!collection || collection === 'unknown') continue;
+        const method = item.metric.method;
+        if (!collection || collection === 'unknown' || !method) continue;
 
         records.push({
           timestamp: targetMs,
@@ -78,10 +79,11 @@ const eoapiPlugin = {
       }
 
       // 1.2 Catalog Index Listing (/collections and /stac/collections)
-      const stacListQuery = `sum by (method) (count_over_time({namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?P<method>GET) (?:(?:/api)?/stac)?/collections(?:[? ]|/[? ])" [${windowSec}s]))`;
+      const stacListQuery = `sum by (method) (count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections(?:[? ]|$)\` | regexp \`"(?P<method>[A-Z]+) [^ ?"]+\` | method != "" [${windowSec}s]))`;
       const stacListData = await queryLokiInstant(stacListQuery, endMs, LOKI_TIMEOUT).catch(() => null);
       for (const item of parseInstantResult(stacListData)) {
-        const method = item.metric.method || 'GET';
+        const method = item.metric.method;
+        if (!method) continue;
         records.push({
           timestamp: targetMs,
           timestamp_iso: timestampIso,
@@ -99,10 +101,11 @@ const eoapiPlugin = {
       }
 
       // 1.3 STAC Searches (/search and /stac/search)
-      const stacSearchQuery = `sum by (method) (count_over_time({namespace="${targetNamespace}", pod=~".*(stac|eoapi).*"} |~ \`HTTP/[0-9.]+" [0-9]{3}\` ${NOISE_FILTER} | regexp "(?P<method>GET|POST) (?:(?:/api)?/stac)?/search" [${windowSec}s]))`;
+      const stacSearchQuery = `sum by (method) (count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/search(?:[? ]|$)\` | regexp \`"(?P<method>[A-Z]+) [^ ?"]+\` | method != "" [${windowSec}s]))`;
       const stacSearchData = await queryLokiInstant(stacSearchQuery, endMs, LOKI_TIMEOUT).catch(() => null);
       for (const item of parseInstantResult(stacSearchData)) {
-        const method = item.metric.method || 'POST';
+        const method = item.metric.method;
+        if (!method) continue;
         records.push({
           timestamp: targetMs,
           timestamp_iso: timestampIso,
@@ -207,17 +210,17 @@ async function syncStac24hDelta(namespace) {
 
   try {
     const statusQuery = `sum by (status) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [5m]))`;
-    const searchQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/search[ ?]\` [5m]))`;
-    const collItemsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items[ ?]\` [5m]))`;
-    const singleItemQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items/[^/ ?"]+[ ?]\` [5m]))`;
-    const collMetaQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+[ ?]\` [5m]))`;
-    const collListQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections[ ?]\` [5m]))`;
-    const otherQuery = `sum(count_over_time(${baseStream} !~ \`/search[ ?]\` !~ \`/collections[ ?/]\` [5m]))`;
+    const searchQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/search(?:[? ]|$)\` [5m]))`;
+    const collItemsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items(?:[? ]|$)\` [5m]))`;
+    const singleItemQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items/[^/ ?"]+(?:[? ]|$)\` [5m]))`;
+    const collMetaQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+(?:/queryables)?(?:[? ]|$)\` !~ \`/items\` [5m]))`;
+    const collListQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/(?:collections(?:[? ]|$)|conformance|queryables|api|(?:\?| HTTP))\` [5m]))`;
+    const otherQuery = `sum(count_over_time(${baseStream} !~ \`(?i)(?:/search|/collections|/conformance|/queryables|/api|/stac/ HTTP)\` [5m]))`;
 
-    const collectionsQuery = `topk(10, sum by (collection) (count_over_time(${baseStream} | regexp \`/collections/(?P<collection>[^/ ?"]+)\` | collection != "" [5m])))`;
-    const clientsQuery = `sum by (client) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [5m]))`;
-    const methodsQuery = `sum by (method) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [5m]))`;
-    const pathsQuery = `topk(15, sum by (method, path) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [5m])))`;
+    const collectionsQuery = `topk(10, sum by (collection) (count_over_time(${baseStream} |~ \`/collections/[^/ ?"]+\` | regexp \`/collections/(?P<collection>[^/ ?"]+)\` | collection != "" | collection != "items" | collection != "queryables" [5m])))`;
+    const clientsQuery = `sum by (client) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+)\` | client != "" [5m]))`;
+    const methodsQuery = `sum by (method) (count_over_time(${baseStream} | regexp \`"(?P<method>[A-Z]+) \` | method != "" [5m]))`;
+    const pathsQuery = `topk(15, sum by (method, path) (count_over_time(${baseStream} | regexp \`"(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\` | path != "" [5m])))`;
     const errorsQuery = `topk(15, sum by (status, method, path) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` | status=~"[45].." [5m])))`;
 
     const [
@@ -343,12 +346,12 @@ async function warmupStac24h(namespace) {
     const clientsQuery = `sum by (client) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [24h]))`;
     const pathsQuery = `topk(15, sum by (method, path) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [24h])))`;
 
-    const searchTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/search[ ?]\` [1h]))`;
-    const collItemsTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items[ ?]\` [1h]))`;
-    const singleItemTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items/[^/ ?"]+[ ?]\` [1h]))`;
-    const collMetaTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+[ ?]\` [1h]))`;
-    const collListTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections[ ?]\` [1h]))`;
-    const otherTsQuery = `sum(count_over_time(${baseStream} !~ \`/search[ ?]\` !~ \`/collections[ ?/]\` [1h]))`;
+    const searchTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/search(?:[? ]|$)\` [1h]))`;
+    const collItemsTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items(?:[? ]|$)\` [1h]))`;
+    const singleItemTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items/[^/ ?"]+(?:[? ]|$)\` [1h]))`;
+    const collMetaTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+(?:/queryables)?(?:[? ]|$)\` !~ \`/items\` [1h]))`;
+    const collListTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/(?:collections(?:[? ]|$)|conformance|queryables|api|(?:\?| HTTP))\` [1h]))`;
+    const otherTsQuery = `sum(count_over_time(${baseStream} !~ \`(?i)(?:/search|/collections|/conformance|/queryables|/api|/stac/ HTTP)\` [1h]))`;
     const status2xxTsQuery = `sum(count_over_time(${baseStream} |~ \`HTTP/[0-9.]+" 2[0-9]{2}\` [1h]))`;
     const status3xxTsQuery = `sum(count_over_time(${baseStream} |~ \`HTTP/[0-9.]+" 3[0-9]{2}\` [1h]))`;
     const status4xxTsQuery = `sum(count_over_time(${baseStream} |~ \`HTTP/[0-9.]+" 4[0-9]{2}\` [1h]))`;
@@ -657,20 +660,20 @@ async function getStacAccessStats(namespace, timeRange = '24h') {
   try {
     // 1. Overview & Tables Queries (evaluated over rangeWindow)
     const statusQuery = `sum by (status) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [${rangeWindow}]))`;
-    const searchQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/search[ ?]\` [${rangeWindow}]))`;
-    const clientsQuery = `sum by (client) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [${rangeWindow}]))`;
-    const collectionsQuery = `topk(10, sum by (collection) (count_over_time(${baseStream} | regexp \`/collections/(?P<collection>[^/ ?"]+)\` | collection != "" [${rangeWindow}])))`;
-    const methodsQuery = `sum by (method) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [${rangeWindow}]))`;
-    const pathsQuery = `topk(15, sum by (method, path) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` [${rangeWindow}])))`;
+    const searchQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/search(?:[? ]|$)\` [${rangeWindow}]))`;
+    const clientsQuery = `sum by (client) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+)\` | client != "" [${rangeWindow}]))`;
+    const collectionsQuery = `topk(10, sum by (collection) (count_over_time(${baseStream} |~ \`/collections/[^/ ?"]+\` | regexp \`/collections/(?P<collection>[^/ ?"]+)\` | collection != "" | collection != "items" | collection != "queryables" [${rangeWindow}])))`;
+    const methodsQuery = `sum by (method) (count_over_time(${baseStream} | regexp \`"(?P<method>[A-Z]+) \` | method != "" [${rangeWindow}]))`;
+    const pathsQuery = `topk(15, sum by (method, path) (count_over_time(${baseStream} | regexp \`"(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\` | path != "" [${rangeWindow}])))`;
     const errorsQuery = `topk(15, sum by (status, method, path) (count_over_time(${baseStream} | regexp \`(?P<client>\\\\S+):\\\\d+ - "(?P<method>[A-Z]+) (?P<path>[^ ?"]+)\\\\S* HTTP/[0-9.]+" (?P<status>[0-9]{3})\` | status=~"[45].." [${rangeWindow}])))`;
 
     // 2. Timeseries Queries (by endpoint type and status class)
-    const searchTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/search[ ?]\` [${step}]))`;
-    const collItemsTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items[ ?]\` [${step}]))`;
-    const singleItemTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+/items/[^/ ?"]+[ ?]\` [${step}]))`;
-    const collMetaTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections/[^/ ?"]+[ ?]\` [${step}]))`;
-    const collListTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ [^ ?"]*/collections[ ?]\` [${step}]))`;
-    const otherTsQuery = `sum(count_over_time(${baseStream} !~ \`/search[ ?]\` !~ \`/collections[ ?/]\` [${step}]))`;
+    const searchTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/search(?:[? ]|$)\` [${step}]))`;
+    const collItemsTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items(?:[? ]|$)\` [${step}]))`;
+    const singleItemTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+/items/[^/ ?"]+(?:[? ]|$)\` [${step}]))`;
+    const collMetaTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/collections/[^/ ?"]+(?:/queryables)?(?:[? ]|$)\` !~ \`/items\` [${step}]))`;
+    const collListTsQuery = `sum(count_over_time(${baseStream} |~ \`"[A-Z]+ (?:(?:/api)?/stac)?/(?:collections(?:[? ]|$)|conformance|queryables|api|(?:\?| HTTP))\` [${step}]))`;
+    const otherTsQuery = `sum(count_over_time(${baseStream} !~ \`(?i)(?:/search|/collections|/conformance|/queryables|/api|/stac/ HTTP)\` [${step}]))`;
 
     const status2xxTsQuery = `sum(count_over_time({namespace="${targetNamespace}", pod=~".*stac.*"} |~ \`HTTP/[0-9.]+" 2[0-9]{2}\` ${NOISE_FILTER} [${step}]))`;
     const status3xxTsQuery = `sum(count_over_time({namespace="${targetNamespace}", pod=~".*stac.*"} |~ \`HTTP/[0-9.]+" 3[0-9]{2}\` ${NOISE_FILTER} [${step}]))`;
