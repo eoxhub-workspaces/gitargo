@@ -7,7 +7,8 @@ const {
   getTelemetryS3Client,
   getTelemetryBucket,
   getOperationsTrends,
-  getAnalyticsTrends
+  getAnalyticsTrends,
+  getArchivedWorkflows
 } = require('../lib/telemetryArchiver');
 const { generateQuarterlyReport, generateAnalyticsQuarterlyReport } = require('../lib/reportGenerator');
 const eoapiPlugin = require('../lib/plugins/eoapiPlugin');
@@ -96,7 +97,38 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
       };
     });
 
-    parsedWfs.sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
+    let archivedWfs = [];
+    try {
+      archivedWfs = await getArchivedWorkflows(namespace, 30);
+    } catch (e) {
+      // Parquet fallback
+    }
+
+    // Merge: live workflows override archived records if both exist
+    const wfMap = new Map();
+    for (const awf of archivedWfs) {
+      if (awf.name) wfMap.set(awf.name, awf);
+    }
+    for (const lwf of parsedWfs) {
+      if (lwf.name) wfMap.set(lwf.name, lwf);
+    }
+    const combinedWfs = Array.from(wfMap.values());
+    combinedWfs.sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
+
+    runningCount = 0;
+    succCount = 0;
+    failCount = 0;
+    totalCpuSec = 0;
+    totalMemByteSec = 0;
+
+    for (const wf of combinedWfs) {
+      if (wf.phase === 'Running') runningCount++;
+      else if (wf.phase === 'Succeeded') succCount++;
+      else if (wf.phase === 'Failed' || wf.phase === 'Error') failCount++;
+
+      totalCpuSec += Number(wf.cpuDurationSeconds || 0);
+      totalMemByteSec += Number(wf.memoryDurationBytes || 0);
+    }
 
     // Build 24-hour hourly timeline
     const now = Date.now();
@@ -137,7 +169,7 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
     }
 
     // Bin workflows into hourly and daily buckets
-    for (const wf of parsedWfs) {
+    for (const wf of combinedWfs) {
       const wfTime = new Date(wf.startedAt || 0).getTime();
       if (!wfTime || isNaN(wfTime)) continue;
 
@@ -157,8 +189,8 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
           if (wf.phase === 'Succeeded') bestHPoint.succeeded++;
           else if (wf.phase === 'Running') bestHPoint.running++;
           else if (wf.phase === 'Failed' || wf.phase === 'Error') bestHPoint.failed++;
-          bestHPoint.cpuDurationSeconds += wf.cpuDurationSeconds;
-          bestHPoint.memoryDurationBytes += wf.memoryDurationBytes;
+          bestHPoint.cpuDurationSeconds += Number(wf.cpuDurationSeconds || 0);
+          bestHPoint.memoryDurationBytes += Number(wf.memoryDurationBytes || 0);
         }
       }
 
@@ -171,13 +203,13 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
           if (wf.phase === 'Succeeded') dayPoint.succeeded++;
           else if (wf.phase === 'Running') dayPoint.running++;
           else if (wf.phase === 'Failed' || wf.phase === 'Error') dayPoint.failed++;
-          dayPoint.cpuDurationSeconds += wf.cpuDurationSeconds;
-          dayPoint.memoryDurationBytes += wf.memoryDurationBytes;
+          dayPoint.cpuDurationSeconds += Number(wf.cpuDurationSeconds || 0);
+          dayPoint.memoryDurationBytes += Number(wf.memoryDurationBytes || 0);
         }
       }
     }
 
-    result.total = parsedWfs.length;
+    result.total = combinedWfs.length;
     result.running = runningCount;
     result.succeeded = succCount;
     result.failed = failCount;
@@ -185,7 +217,7 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
     result.totalMemoryDurationBytes = totalMemByteSec;
     result.hourlyTrend = hourlyTrend;
     result.dailyTrend = dailyTrend;
-    result.items = parsedWfs.slice(0, 25);
+    result.items = combinedWfs.slice(0, 50);
   } catch (err) {
     // Gracefully handle missing CRDs
   }
@@ -218,7 +250,11 @@ function createTelemetryRouter(ctx = {}) {
         customObjectsApi
       });
 
-      const certificates = await extractCertificateHealth(namespace, { coreV1Api });
+      const certificates = await extractCertificateHealth(namespace, {
+        coreV1Api,
+        customObjectsApi,
+        networkingV1Api: ctx.networkingV1Api || null
+      });
 
       const s3Client = getTelemetryS3Client();
       const bucket = getTelemetryBucket();
@@ -598,8 +634,12 @@ function createTelemetryRouter(ctx = {}) {
         coreV1Api,
         customObjectsApi
       });
-      const certificates = await extractCertificateHealth(namespace, { coreV1Api });
-      const trends = await getOperationsTrends(namespace, '90d');
+      const certificates = await extractCertificateHealth(namespace, {
+        coreV1Api,
+        customObjectsApi,
+        networkingV1Api: ctx.networkingV1Api || null
+      });
+      const trends = await getOperationsTrends(namespace, '90d', records);
 
       const activeFailing = records.filter(r => r.is_failing);
       const crashLooping = records.filter(r => r.is_crashloop);

@@ -474,24 +474,55 @@ async function generateQuarterlyReport(data = {}) {
 
   // 6. JupyterLab Workspace Sessions
   const jupyterSessions = items.filter(i => i.pod && (i.pod.startsWith('jupyter-') || i.jupyter_user));
+  const quarterJupyterUsers = new Set();
+  let maxQuarterSessions = 0;
+  let maxQuarterLimCpu = 0;
+  let maxQuarterLimMemGb = 0;
+
+  for (const day of dailyHistory) {
+    if (day.jupyter) {
+      if ((day.jupyter.sessions || 0) > maxQuarterSessions) maxQuarterSessions = day.jupyter.sessions;
+      if ((day.jupyter.cpuLimit || 0) > maxQuarterLimCpu) maxQuarterLimCpu = day.jupyter.cpuLimit;
+      if ((day.jupyter.memLimitGb || 0) > maxQuarterLimMemGb) maxQuarterLimMemGb = day.jupyter.memLimitGb;
+      for (const u of day.jupyter.users || []) {
+        if (u) quarterJupyterUsers.add(u);
+      }
+    }
+  }
+
+  for (const s of jupyterSessions) {
+    const u = s.jupyter_user || s.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+    if (u) quarterJupyterUsers.add(u);
+  }
+
   md += `## 6. JupyterLab Workspace Sessions (JupyterHub)\n\n`;
-  if (jupyterSessions.length > 0) {
-    const uniqueUsers = Array.from(new Set(jupyterSessions.map(j => j.jupyter_user || j.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1'))));
-    md += `Interactive user environments active in namespace \`${namespace}\`:\n\n`;
-    md += `- **Active User Sessions:** ${jupyterSessions.length} sessions\n`;
-    md += `- **Active JupyterHub Users:** ${uniqueUsers.join(', ')}\n\n`;
-    md += `| User | Worker Pod | Allocated CPU (Req / Limit) | Allocated RAM (Req / Limit) | Environment Image | Status |\n`;
-    md += `| :--- | :--- | :--- | :--- | :--- | :--- |\n`;
-    for (const s of jupyterSessions) {
-      const u = s.jupyter_user || s.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
-      const cpu = `${s.cpu_request || '-'} / ${s.cpu_limit || '-'}`;
-      const mem = `${s.memory_request || '-'} / ${s.memory_limit || '-'}${s.gpu_limit && s.gpu_limit !== '0' ? ` (${s.gpu_limit} GPU)` : ''}`;
-      const img = s.image_version ? s.image_version.split('/').pop() : 'default';
-      md += `| \`${u}\` | \`${s.pod}\` | ${cpu} | ${mem} | \`${img}\` | ${s.status || 'Running'} |\n`;
+  if (jupyterSessions.length > 0 || maxQuarterSessions > 0) {
+    const userList = Array.from(quarterJupyterUsers);
+    md += `Interactive user notebook environments in namespace \`${namespace}\`:\n\n`;
+    md += `- **Active Live Sessions:** ${jupyterSessions.length} sessions\n`;
+    md += `- **Peak Concurrent Sessions in Quarter:** ${Math.max(jupyterSessions.length, maxQuarterSessions)} sessions\n`;
+    md += `- **JupyterHub Users:** ${userList.length > 0 ? userList.join(', ') : 'N/A'}\n`;
+    if (maxQuarterLimCpu > 0 || maxQuarterLimMemGb > 0) {
+      md += `- **Peak Allocated Resources:** ${maxQuarterLimCpu.toFixed(1)} Cores CPU, ${maxQuarterLimMemGb.toFixed(1)} GB RAM\n`;
     }
     md += `\n`;
+
+    if (jupyterSessions.length > 0) {
+      md += `| User | Worker Pod | Allocated CPU (Req / Limit) | Allocated RAM (Req / Limit) | Environment Image | Status |\n`;
+      md += `| :--- | :--- | :--- | :--- | :--- | :--- |\n`;
+      for (const s of jupyterSessions) {
+        const u = s.jupyter_user || s.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+        const cpu = `${s.cpu_request || '-'} / ${s.cpu_limit || '-'}`;
+        const mem = `${s.memory_request || '-'} / ${s.memory_limit || '-'}${s.gpu_limit && s.gpu_limit !== '0' ? ` (${s.gpu_limit} GPU)` : ''}`;
+        const img = s.image_version ? s.image_version.split('/').pop() : 'default';
+        md += `| \`${u}\` | \`${s.pod}\` | ${cpu} | ${mem} | \`${img}\` | ${s.status || 'Running'} |\n`;
+      }
+      md += `\n`;
+    } else {
+      md += `*No notebook worker pods are actively running right now, but activity was recorded earlier in the evaluated quarter.*\n\n`;
+    }
   } else {
-    md += `*No interactive user notebook worker pods (\`jupyter-*-worker\`) detected in this workspace namespace.*\n\n`;
+    md += `*No interactive user notebook worker pods (\`jupyter-*-worker\`) detected in this workspace namespace during this quarter.*\n\n`;
   }
 
   // 7. Resource Consumption & Monthly Breakdown

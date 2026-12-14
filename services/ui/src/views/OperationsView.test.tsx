@@ -318,8 +318,8 @@ test("renders JupyterLab 30-Day historical trend chart with CPU and RAM toggles"
   await screen.findByRole("heading", { name: /Operations Dashboard/i });
 
   expect(screen.getByText(/JupyterLab User Sessions/i)).toBeInTheDocument();
-  const cpuBtn = screen.getByRole("button", { name: /Allocated CPU:/i });
-  const ramBtn = screen.getByRole("button", { name: /Allocated Memory:/i });
+  const cpuBtn = screen.getByRole("button", { name: /CPU.*:/i });
+  const ramBtn = screen.getByRole("button", { name: /RAM.*:/i });
   const sessBtn = screen.getByRole("button", { name: /Sessions:/i });
 
   expect(cpuBtn).toBeInTheDocument();

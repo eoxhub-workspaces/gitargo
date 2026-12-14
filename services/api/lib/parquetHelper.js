@@ -65,6 +65,27 @@ const analyticsSchema = isParquetAvailable
   : null;
 
 /**
+ * Common schema for Argo Workflows Parquet files.
+ */
+const workflowsSchema = isParquetAvailable
+  ? new parquet.ParquetSchema({
+      timestamp: { type: 'INT64' },
+      timestamp_iso: { type: 'UTF8' },
+      namespace: { type: 'UTF8' },
+      name: { type: 'UTF8' },
+      user: { type: 'UTF8' },
+      phase: { type: 'UTF8' },
+      progress: { type: 'UTF8' },
+      started_at: { type: 'UTF8', optional: true },
+      finished_at: { type: 'UTF8', optional: true },
+      duration_seconds: { type: 'DOUBLE' },
+      cpu_duration_seconds: { type: 'DOUBLE' },
+      memory_duration_bytes: { type: 'DOUBLE' },
+      details_json: { type: 'UTF8', optional: true }
+    })
+  : null;
+
+/**
  * Writes an array of records to a Parquet buffer using the provided schema.
  * @param {parquet.ParquetSchema} schema 
  * @param {Array<Object>} records 
@@ -98,5 +119,6 @@ module.exports = {
   isParquetAvailable,
   operationsSchema,
   analyticsSchema,
+  workflowsSchema,
   recordsToParquetBuffer
 };

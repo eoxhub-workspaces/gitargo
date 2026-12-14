@@ -92,13 +92,13 @@ export const OperationsView: React.FC = () => {
   const [errorsTimeRange, setErrorsTimeRange] = useState<"24h" | "30d">("24h");
   const [latencyTimeRange, setLatencyTimeRange] = useState<"24h" | "30d">("24h");
   const [egressTimeRange, setEgressTimeRange] = useState<"24h" | "30d">("24h");
-  const [jupyterTimeRange, setJupyterTimeRange] = useState<"24h" | "30d">("30d");
+  const [jupyterTimeRange, setJupyterTimeRange] = useState<"24h" | "30d">("24h");
 
   // In-place Active Metrics per chart
   const [errorsActiveMetric, setErrorsActiveMetric] = useState<"errors" | "rate">("errors");
   const [latencyActiveMetric, setLatencyActiveMetric] = useState<"latency">("latency");
   const [egressActiveMetric, setEgressActiveMetric] = useState<"egress" | "rate">("egress");
-  const [jupyterMetricMode, setJupyterMetricMode] = useState<"sessions" | "cpu" | "mem" | "gpus">("sessions");
+  const [jupyterMetricMode, setJupyterMetricMode] = useState<"sessions" | "cpu" | "mem" | "all">("sessions");
   const [vulnsActiveMetric, setVulnsActiveMetric] = useState<"all" | "critical" | "high" | "medium" | "low">("critical");
 
   // Collapsible States per chart
@@ -351,18 +351,37 @@ export const OperationsView: React.FC = () => {
     : ((data?.trends as any)?.dailyJupyterSessions?.points || (data?.trends as any)?.jupyterSessions?.points || []);
 
   const peakJupyterSessions = Math.max(0, ...jupyterPoints.map((p: any) => p.sessions || 0));
-  const peakJupyterCpu = Math.max(0, ...jupyterPoints.map((p: any) => p.cpuLimit || p.cpuUsage || 0));
-  const peakJupyterMemGb = Math.max(0, ...jupyterPoints.map((p: any) => p.memLimitGb || p.memUsageGb || 0));
+  const peakAllocCpu = Math.max(0, ...jupyterPoints.map((p: any) => p.cpuLimit || 0));
+  const peakUsedCpu = Math.max(0, ...jupyterPoints.map((p: any) => p.cpuUsage || 0));
+  const peakAllocMemGb = Math.max(0, ...jupyterPoints.map((p: any) => p.memLimitGb || 0));
+  const peakUsedMemGb = Math.max(0, ...jupyterPoints.map((p: any) => p.memUsageGb || 0));
   const peakJupyterGpus = Math.max(0, ...jupyterPoints.map((p: any) => p.gpus || 0));
 
-  const displayJupyterSessions = jupyterSessions.length > 0 ? jupyterSessions.length : peakJupyterSessions;
+  const displayedJupyterList = jupyterTimeRange === "24h"
+    ? ((data?.trends as any)?.hourlyJupyterSessions?.items || (data?.trends as any)?.jupyterSessions?.items24h || jupyterSessions)
+    : ((data?.trends as any)?.dailyJupyterSessions?.items || (data?.trends as any)?.jupyterSessions?.items30d || jupyterSessions);
+
+  const displayJupyterSessions = jupyterTimeRange === "30d"
+    ? (displayedJupyterList.length > 0 ? displayedJupyterList.length : peakJupyterSessions)
+    : (displayedJupyterList.length > 0 ? displayedJupyterList.length : (jupyterSessions.length > 0 ? jupyterSessions.length : peakJupyterSessions));
+
   const displayJupyterCpuText = jupyterSessions.length > 0
     ? allocatedCpuText
-    : (peakJupyterCpu > 0 ? `${peakJupyterCpu.toFixed(1)} Cores Peak` : "0 Cores");
+    : (peakAllocCpu > 0 || peakUsedCpu > 0 ? `${peakAllocCpu > 0 ? `${peakAllocCpu.toFixed(1)} Cores` : ""}${peakUsedCpu > 0 ? ` (${peakUsedCpu.toFixed(2)} Used)` : ""}` : "0 Cores");
   const displayJupyterMemText = jupyterSessions.length > 0
     ? allocatedMemText
-    : (peakJupyterMemGb > 0 ? `${peakJupyterMemGb.toFixed(1)} GB Peak` : "0 B");
+    : (peakAllocMemGb > 0 || peakUsedMemGb > 0 ? `${peakAllocMemGb > 0 ? `${peakAllocMemGb.toFixed(1)} GB` : ""}${peakUsedMemGb > 0 ? ` (${peakUsedMemGb.toFixed(2)} GB Used)` : ""}` : "0 B");
   const displayJupyterGpus = jupyterSessions.length > 0 ? totalGpus : peakJupyterGpus;
+
+  const formatResourceMemory = (val?: string | number | null): string => {
+    if (!val || val === "unlimited" || val === "0") return val ? String(val) : "unlimited";
+    const num = parseFloat(String(val));
+    if (isNaN(num)) return String(val);
+    if (num > 10 * 1024 * 1024) {
+      return formatBytes(num);
+    }
+    return String(val);
+  };
 
   // Formatting Loki data with per-pod curves, excluding "unknown"
   const rawHourlyData = data?.trends?.hourlyLogErrors;
@@ -1144,7 +1163,9 @@ export const OperationsView: React.FC = () => {
           iconColor="#4f46e5"
           icon={<CommandLineIcon className="h-4 w-4" />}
           badge={{
-            text: displayJupyterSessions > 0 ? `${displayJupyterSessions} ${jupyterSessions.length > 0 ? "Active" : "Recorded"} ${displayJupyterSessions === 1 ? "Session" : "Sessions"}` : "Idle",
+            text: displayJupyterSessions > 0
+              ? `${displayJupyterSessions} ${jupyterTimeRange === "24h" && jupyterSessions.length > 0 ? "Active" : "Recorded"} ${displayJupyterSessions === 1 ? "Session" : "Sessions"}`
+              : "Idle",
             variant: displayJupyterSessions > 0 ? "success" : "neutral"
           }}
           summaryCount={displayJupyterSessions}
@@ -1156,38 +1177,58 @@ export const OperationsView: React.FC = () => {
           onTimeRangeChange={setJupyterTimeRange}
           metrics={[
             { id: "sessions", label: "Sessions", value: displayJupyterSessions, color: "#4f46e5" },
-            { id: "cpu", label: "Allocated CPU", value: displayJupyterCpuText, color: "#0284c7" },
-            { id: "mem", label: "Allocated Memory", value: displayJupyterMemText, color: "#10b981" },
-            { id: "gpus", label: "Active GPUs", value: displayJupyterGpus, color: "#8b5cf6" }
+            { id: "cpu", label: "CPU (Alloc / Used)", value: displayJupyterCpuText, color: "#0284c7" },
+            { id: "mem", label: "RAM (Alloc / Used)", value: displayJupyterMemText, color: "#7c3aed" },
+            { id: "all", label: "Reserved & Used", value: "Side-by-Side", color: "#6366f1" }
           ]}
           activeMetric={jupyterMetricMode}
           onSelectMetric={(m) => setJupyterMetricMode(m as any)}
           borderClassName="border-indigo-100"
           bottomContent={
-            jupyterSessions.length > 0 ? (
-              <div className="bg-white rounded-lg border border-gray-200 shadow-2xs overflow-hidden pt-1">
-                <div className="overflow-x-auto">
+            <div className="bg-white rounded-lg border border-gray-200 shadow-2xs overflow-hidden pt-1 space-y-2">
+              <div className="flex justify-between items-center border-b border-gray-100 pb-1.5 px-3 pt-2">
+                <div className="flex items-center space-x-2">
+                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">User Notebook Sessions</h4>
+                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                    jupyterTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                  }`}>
+                    {jupyterTimeRange === "30d" ? "30d" : "24h"}
+                  </span>
+                </div>
+                <span className="text-[11px] text-gray-400">{displayedJupyterList.length} sessions</span>
+              </div>
+              {displayedJupyterList.length > 0 ? (
+                <div className="overflow-x-auto max-h-80 overflow-y-auto">
                   <table className="min-w-full divide-y divide-gray-200 text-xs">
-                    <thead className="bg-gray-50 font-semibold text-gray-600 uppercase">
+                    <thead className="bg-gray-50 font-semibold text-gray-600 uppercase sticky top-0 z-10 shadow-2xs">
                       <tr>
                         <th className="px-4 py-2.5 text-left">User / Worker Pod</th>
                         <th className="px-4 py-2.5 text-left">Status</th>
                         <th className="px-4 py-2.5 text-left">Allocated Resources</th>
-                        <th className="px-4 py-2.5 text-left">Live Usage</th>
+                        <th className="px-4 py-2.5 text-left">Usage</th>
                         <th className="px-4 py-2.5 text-left">Image Version</th>
-                        <th className="px-4 py-2.5 text-left">Session Uptime</th>
+                        <th className="px-4 py-2.5 text-left">Session Duration / Uptime</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-200 bg-white">
-                      {jupyterSessions.map((session, idx) => {
+                      {displayedJupyterList.map((session: any, idx: number) => {
                         const username = session.jupyter_user || session.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, "$1");
+                        const memReq = formatResourceMemory(session.memory_request);
+                        const memLim = formatResourceMemory(session.memory_limit);
                         const memText = session.memory_request || session.memory_limit
-                          ? `${session.memory_request || "0"} / ${session.memory_limit || "unlimited"}`
+                          ? `${memReq} / ${memLim}`
                           : "Default";
                         const cpuText = session.cpu_request || session.cpu_limit
                           ? `${session.cpu_request || "0"} / ${session.cpu_limit || "unlimited"}`
                           : "Default";
                         const gpuText = session.gpu_limit && session.gpu_limit !== "0" ? ` • ${session.gpu_limit} GPU` : "";
+
+                        const isRunning = session.status === "Running";
+                        const statusBg = isRunning
+                          ? "bg-emerald-100 text-emerald-800"
+                          : session.status === "Completed"
+                          ? "bg-blue-100 text-blue-800"
+                          : "bg-gray-100 text-gray-800";
 
                         return (
                           <tr key={idx} className="hover:bg-gray-50 transition-colors">
@@ -1196,14 +1237,15 @@ export const OperationsView: React.FC = () => {
                               <span className="text-[11px] font-mono text-gray-400 truncate max-w-xs block" title={session.pod}>
                                 {session.pod}
                               </span>
+                              {session.startedAt && (
+                                <span className="text-[10px] text-gray-500 block">
+                                  Started: {new Date(session.startedAt).toLocaleString([], { dateStyle: "short", timeStyle: "short" })}
+                                </span>
+                              )}
                             </td>
                             <td className="px-4 py-2.5">
                               <span
-                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${
-                                  session.status === "Running"
-                                    ? "bg-emerald-100 text-emerald-800"
-                                    : "bg-amber-100 text-amber-800"
-                                }`}
+                                className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${statusBg}`}
                               >
                                 {session.status}
                               </span>
@@ -1213,24 +1255,41 @@ export const OperationsView: React.FC = () => {
                               <div>RAM: {memText}{gpuText}</div>
                             </td>
                             <td className="px-4 py-2.5 font-mono text-gray-700">
-                              <div>{session.cpu_usage_cores.toFixed(2)} cores</div>
-                              <div>{formatBytes(session.memory_usage_bytes)}</div>
+                              <div>{(session.cpu_usage_cores || 0).toFixed(2)} cores</div>
+                              <div>{formatBytes(session.memory_usage_bytes || 0)}</div>
                             </td>
                             <td className="px-4 py-2.5 text-gray-600 font-mono text-[11px] max-w-xs truncate" title={session.image_version || "default"}>
                               {session.image_version ? session.image_version.split("/").pop() : "default"}
                             </td>
-                            <td className="px-4 py-2.5 text-gray-600 font-medium">
-                              {formatUptime(session.uptime_seconds)}
+                            <td className="px-4 py-2.5 font-medium">
+                              {session.uptime_seconds > 0 ? (
+                                <div>
+                                  <span className={isRunning ? "text-emerald-700 font-semibold" : "text-gray-700 font-medium"}>
+                                    {formatUptime(session.uptime_seconds)}
+                                  </span>
+                                  <span className={`text-[10px] block ${isRunning ? "text-emerald-500 font-medium" : "text-gray-400"}`}>
+                                    {isRunning ? "(Running)" : "(Duration)"}
+                                  </span>
+                                </div>
+                              ) : session.startedAt ? (
+                                <span className="text-gray-500 text-[11px]">Completed</span>
+                              ) : (
+                                "-"
+                              )}
                             </td>
                           </tr>
                         );
-                        })}
-                        </tbody>
-                        </table>
-                        </div>
-                        </div>
-                        ) : null
-                        }
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="text-xs text-gray-400 py-6 text-center">
+                  No interactive user notebook sessions recorded in the {jupyterTimeRange === "30d" ? "past 30 days" : "last 24 hours"}.
+                </p>
+              )}
+            </div>
+          }
                         >
                         {jupyterPoints.length > 0 && (
             <div className="h-44 w-full pt-1">
@@ -1297,6 +1356,14 @@ export const OperationsView: React.FC = () => {
                   )}
                   {jupyterMetricMode === "mem" && (
                     <>
+                      <Bar dataKey="memUsageGb" name="RAM Usage (GB)" fill="#7c3aed" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="memLimitGb" name="RAM Limit (GB)" fill="#c4b5fd" radius={[4, 4, 0, 0]} />
+                    </>
+                  )}
+                  {jupyterMetricMode === "all" && (
+                    <>
+                      <Bar dataKey="cpuUsage" name="CPU Usage (Cores)" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                      <Bar dataKey="cpuLimit" name="CPU Limit (Cores)" fill="#93c5fd" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="memUsageGb" name="RAM Usage (GB)" fill="#7c3aed" radius={[4, 4, 0, 0]} />
                       <Bar dataKey="memLimitGb" name="RAM Limit (GB)" fill="#c4b5fd" radius={[4, 4, 0, 0]} />
                     </>

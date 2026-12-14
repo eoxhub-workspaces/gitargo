@@ -6,35 +6,135 @@ const { getPodLogErrorsForDay } = require('../lokiService');
  * Extracts ingress TLS certificate expiration details from Kubernetes secrets.
  */
 async function extractCertificateHealth(namespace, options = {}) {
-  const { coreV1Api = null } = options;
+  const { coreV1Api = null, customObjectsApi = null, networkingV1Api = null } = options;
   const targetNamespace = namespace || process.env.ARGO_NAMESPACE || 'default';
   const certificates = [];
   const now = Date.now();
 
   if (coreV1Api) {
     try {
-      const secretsRes = await coreV1Api.listNamespacedSecret({ namespace: targetNamespace });
-      const secrets = secretsRes.body?.items || secretsRes.items || [];
-      for (const secret of secrets) {
-        if (secret.type === 'kubernetes.io/tls' && secret.data?.['tls.crt']) {
-          try {
-            const certPem = Buffer.from(secret.data['tls.crt'], 'base64').toString('utf-8');
-            const x509 = new crypto.X509Certificate(certPem);
-            const validTo = new Date(x509.validTo);
-            const daysRemaining = Math.round((validTo.getTime() - now) / (1000 * 60 * 60 * 24));
+      // 1. Discover TLS secret names explicitly referenced by Ingresses or Traefik IngressRoutes or cert-manager in this namespace
+      const referencedSecretNames = new Set();
 
-            certificates.push({
-              name: secret.metadata?.name,
-              subject: x509.subject,
-              issuer: x509.issuer,
-              validTo: validTo.toISOString(),
-              daysRemaining,
-              isExpiringSoon: daysRemaining <= 14,
-              isExpired: daysRemaining <= 0
-            });
-          } catch (certErr) {
-            console.warn(`[OPERATIONS] Failed to parse cert for secret ${secret.metadata?.name}:`, certErr.message);
+      if (networkingV1Api) {
+        try {
+          let ingList = null;
+          try {
+            ingList = await networkingV1Api.listNamespacedIngress({ namespace: targetNamespace });
+          } catch (e) {
+            ingList = await networkingV1Api.listNamespacedIngress(targetNamespace);
           }
+          const ings = ingList?.body?.items || ingList?.items || [];
+          for (const ing of ings) {
+            for (const tls of ing.spec?.tls || []) {
+              if (tls.secretName) referencedSecretNames.add(tls.secretName);
+            }
+          }
+        } catch (e) {}
+      }
+
+      if (customObjectsApi) {
+        // Traefik IngressRoutes
+        try {
+          let irList = null;
+          try {
+            irList = await customObjectsApi.listNamespacedCustomObject({
+              group: 'traefik.io',
+              version: 'v1alpha1',
+              namespace: targetNamespace,
+              plural: 'ingressroutes'
+            });
+          } catch (e) {
+            irList = await customObjectsApi.listNamespacedCustomObject('traefik.io', 'v1alpha1', targetNamespace, 'ingressroutes');
+          }
+          const irs = irList?.body?.items || irList?.items || [];
+          for (const ir of irs) {
+            if (ir.spec?.tls?.secretName) referencedSecretNames.add(ir.spec.tls.secretName);
+          }
+        } catch (e) {}
+
+        // cert-manager Certificates
+        try {
+          let certList = null;
+          try {
+            certList = await customObjectsApi.listNamespacedCustomObject({
+              group: 'cert-manager.io',
+              version: 'v1',
+              namespace: targetNamespace,
+              plural: 'certificates'
+            });
+          } catch (e) {
+            certList = await customObjectsApi.listNamespacedCustomObject('cert-manager.io', 'v1', targetNamespace, 'certificates');
+          }
+          const crts = certList?.body?.items || certList?.items || [];
+          for (const crt of crts) {
+            if (crt.spec?.secretName) referencedSecretNames.add(crt.spec.secretName);
+          }
+        } catch (e) {}
+      }
+
+      // 2. Fetch secrets strictly from targetNamespace
+      let secretsRes = null;
+      try {
+        secretsRes = await coreV1Api.listNamespacedSecret({ namespace: targetNamespace });
+      } catch (e1) {
+        secretsRes = await coreV1Api.listNamespacedSecret(targetNamespace);
+      }
+      const secrets = secretsRes?.body?.items || secretsRes?.items || [];
+
+      for (const secret of secrets) {
+        const secName = secret.metadata?.name || '';
+        const secNamespace = secret.metadata?.namespace;
+
+        // Strict namespace check
+        if (secNamespace && secNamespace !== targetNamespace) {
+          continue;
+        }
+
+        // Must be a TLS secret with cert data
+        if (secret.type !== 'kubernetes.io/tls' || !secret.data?.['tls.crt']) {
+          continue;
+        }
+
+        // Exclude internal cluster system, webhook, or operator secrets
+        if (
+          secName.startsWith('sh.helm.release') ||
+          secName.includes('webhook') ||
+          secName.includes('serving-cert') ||
+          secName.includes('admission') ||
+          secName.endsWith('-ca') ||
+          secName.includes('kube-root-ca') ||
+          secName.startsWith('builder-token-') ||
+          secName.startsWith('default-token-')
+        ) {
+          continue;
+        }
+
+        // If specific ingress/certificate resources exist in this namespace, ensure secret is referenced or managed by cert-manager
+        const isReferenced = referencedSecretNames.has(secName);
+        const isCertManagerManaged = Boolean(secret.metadata?.annotations?.['cert-manager.io/certificate-name']);
+
+        if (referencedSecretNames.size > 0 && !isReferenced && !isCertManagerManaged) {
+          continue;
+        }
+
+        try {
+          const certPem = Buffer.from(secret.data['tls.crt'], 'base64').toString('utf-8');
+          const x509 = new crypto.X509Certificate(certPem);
+          const validTo = new Date(x509.validTo);
+          const daysRemaining = Math.round((validTo.getTime() - now) / (1000 * 60 * 60 * 24));
+
+          certificates.push({
+            name: secName,
+            subject: x509.subject,
+            issuer: x509.issuer,
+            validTo: validTo.toISOString(),
+            daysRemaining,
+            isExpiringSoon: daysRemaining <= 14,
+            isExpired: daysRemaining <= 0
+          });
+        } catch (certErr) {
+          console.warn(`[OPERATIONS] Failed to parse cert for secret ${secName}:`, certErr.message);
         }
       }
     } catch (err) {
@@ -370,6 +470,8 @@ async function extractOperationsMetrics(namespace, options = {}) {
           is_ready: Boolean(isReady),
           avg_response_time_ms: Number(responseTimeMs),
           egress_bytes: Number(podEgressBytes || 0),
+          uid: pod.metadata?.uid || null,
+          start_time: pod.status?.startTime || pod.metadata?.creationTimestamp || null,
           jupyter_user: jupyterUser,
           cpu_request: cpuRequest,
           cpu_limit: cpuLimit,

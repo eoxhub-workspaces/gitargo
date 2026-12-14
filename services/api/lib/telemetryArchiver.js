@@ -14,11 +14,11 @@ const {
   DeleteObjectsCommand,
   DeleteObjectCommand
 } = require('@aws-sdk/client-s3');
-const { isParquetAvailable, operationsSchema, analyticsSchema, recordsToParquetBuffer } = require('./parquetHelper');
+const { isParquetAvailable, operationsSchema, analyticsSchema, workflowsSchema, recordsToParquetBuffer } = require('./parquetHelper');
 const { extractOperationsMetrics } = require('./extractors/operationsExtractor');
 const { extractAnalyticsMetrics } = require('./extractors/analyticsExtractor');
-const { getLokiErrorTrends, simplifyPodName } = require('./lokiService');
-const { queryPrometheusRange, extractRouterServiceName } = require('./prometheusService');
+const { getLokiErrorTrends, simplifyPodName, queryLokiInstant, queryLokiLogs } = require('./lokiService');
+const { queryPrometheus, queryPrometheusRange, extractRouterServiceName } = require('./prometheusService');
 const eoapiPlugin = require('./plugins/eoapiPlugin');
 
 function simplifyServiceName(rawService) {
@@ -138,6 +138,7 @@ async function archiveTelemetry(options = {}) {
     coldStorageConfigured: true,
     operationsArchived: 0,
     analyticsArchived: 0,
+    workflowsArchived: 0,
     errors: []
   };
 
@@ -199,9 +200,176 @@ async function archiveTelemetry(options = {}) {
         results.errors.push({ type: 'analytics', date: dateStr, error: err.message });
       }
     }
+
+    // 3. Workflows Archiving
+    const workflowsKey = getPartitionKey('workflows', targetDate);
+    const workflowsExists = !force && offset > 0 ? await checkObjectExists(s3Client, bucket, workflowsKey) : false;
+
+    if (!workflowsExists && k8sContext.customObjectsApi) {
+      try {
+        const wfRecords = await extractWorkflowMetricsForDate(namespace, targetDate, k8sContext);
+        if (wfRecords && wfRecords.length > 0) {
+          const wfBuffer = await recordsToParquetBuffer(workflowsSchema, wfRecords);
+          await s3Client.send(new PutObjectCommand({
+            Bucket: bucket,
+            Key: workflowsKey,
+            Body: wfBuffer,
+            ContentType: 'application/vnd.apache.parquet'
+          }));
+          results.workflowsArchived = (results.workflowsArchived || 0) + 1;
+          console.log(`[ARCHIVER] Successfully archived workflows parquet to s3://${bucket}/${workflowsKey}`);
+        }
+      } catch (err) {
+        console.error(`[ARCHIVER] Error archiving workflows for ${dateStr}:`, err.message);
+        results.errors.push({ type: 'workflows', date: dateStr, error: err.message });
+      }
+    }
   }
 
   return { success: true, ...results };
+}
+
+/**
+ * Extracts Argo Workflow execution records for a target date to archive into Parquet.
+ */
+async function extractWorkflowMetricsForDate(namespace, targetDate, k8sContext = {}) {
+  const { customObjectsApi } = k8sContext;
+  if (!customObjectsApi || typeof customObjectsApi.listNamespacedCustomObject !== 'function') return [];
+
+  const targetDateStartMs = new Date(Date.UTC(targetDate.getUTCFullYear(), targetDate.getUTCMonth(), targetDate.getUTCDate(), 0, 0, 0, 0)).getTime();
+  const targetDateEndMs = targetDateStartMs + 24 * 60 * 60 * 1000;
+
+  try {
+    let wfRes = null;
+    try {
+      wfRes = await customObjectsApi.listNamespacedCustomObject({
+        group: 'argoproj.io',
+        version: 'v1alpha1',
+        namespace: namespace,
+        plural: 'workflows'
+      });
+    } catch (e1) {
+      wfRes = await customObjectsApi.listNamespacedCustomObject('argoproj.io', 'v1alpha1', namespace, 'workflows');
+    }
+
+    const items = wfRes?.items || wfRes?.body?.items || [];
+    const parseDurationSec = (val) => {
+      if (!val) return 0;
+      if (typeof val === 'number') return val;
+      const s = String(val).toLowerCase();
+      if (s.endsWith('s')) return parseFloat(s);
+      if (s.endsWith('m')) return parseFloat(s) * 60;
+      if (s.endsWith('h')) return parseFloat(s) * 3600;
+      return parseFloat(s) || 0;
+    };
+
+    const matchingRecords = [];
+    for (const wf of items) {
+      const startedAt = wf.status?.startedAt || wf.metadata?.creationTimestamp;
+      if (!startedAt) continue;
+      const startMs = new Date(startedAt).getTime();
+      if (startMs < targetDateStartMs || startMs >= targetDateEndMs) continue;
+
+      const finishedAt = wf.status?.finishedAt;
+      let durationSeconds = 0;
+      if (startedAt) {
+        const endMs = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+        durationSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
+      }
+
+      const cpuSec = parseDurationSec(wf.status?.resourcesDuration?.cpu);
+      const memByteSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+
+      matchingRecords.push({
+        timestamp: startMs,
+        timestamp_iso: new Date(startMs).toISOString(),
+        namespace: namespace,
+        name: wf.metadata?.name || '',
+        user: wf.metadata?.labels?.['workflows.argoproj.io/creator-preferred-username'] || wf.metadata?.labels?.['workflows.argoproj.io/creator'] || 'system',
+        phase: wf.status?.phase || 'Unknown',
+        progress: wf.status?.progress || '1/1',
+        started_at: startedAt,
+        finished_at: finishedAt || '',
+        duration_seconds: durationSeconds,
+        cpu_duration_seconds: cpuSec,
+        memory_duration_bytes: memByteSec,
+        details_json: JSON.stringify({
+          nodeCount: Object.keys(wf.status?.nodes || {}).length,
+          template: wf.spec?.workflowTemplateRef?.name || wf.spec?.entrypoint || ''
+        })
+      });
+    }
+
+    return matchingRecords;
+  } catch (err) {
+    console.warn(`[ARCHIVER] Failed to extract workflows for ${targetDate.toISOString().slice(0, 10)}:`, err.message);
+    return [];
+  }
+}
+
+/**
+ * Loads historical workflows from S3 Parquet partitions for the last N days.
+ */
+async function getArchivedWorkflows(namespace, days = 30) {
+  const s3Client = getTelemetryS3Client();
+  const bucket = getTelemetryBucket();
+  if (!s3Client || !bucket || !isParquetAvailable) return [];
+
+  let parquetMod = null;
+  try {
+    parquetMod = require('parquetjs-lite');
+  } catch (e) {
+    return [];
+  }
+
+  const now = new Date();
+  const todayUtc = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), 0, 0, 0, 0));
+  const ONE_DAY_MS = 24 * 60 * 60 * 1000;
+  const offsets = Array.from({ length: days }, (_, i) => i);
+
+  const readDayWorkflows = async (offset) => {
+    const targetDate = new Date(todayUtc.getTime() - offset * ONE_DAY_MS);
+    const wfKey = getPartitionKey('workflows', targetDate);
+
+    try {
+      const getRes = await s3Client.send(new GetObjectCommand({
+        Bucket: bucket,
+        Key: wfKey
+      }));
+
+      const chunks = [];
+      for await (const chunk of getRes.Body) {
+        chunks.push(chunk);
+      }
+      const buffer = Buffer.concat(chunks);
+      const reader = await parquetMod.ParquetReader.openBuffer(buffer);
+      const cursor = reader.getCursor();
+      let record = null;
+      const dayWfs = [];
+
+      while ((record = await cursor.next())) {
+        dayWfs.push({
+          name: record.name,
+          user: record.user,
+          phase: record.phase,
+          progress: record.progress,
+          startedAt: record.started_at,
+          finishedAt: record.finished_at,
+          durationSeconds: Number(record.duration_seconds || 0),
+          cpuDurationSeconds: Number(record.cpu_duration_seconds || 0),
+          memoryDurationBytes: Number(record.memory_duration_bytes || 0),
+          source: 'parquet'
+        });
+      }
+      await reader.close();
+      return dayWfs;
+    } catch (e) {
+      return [];
+    }
+  };
+
+  const results = await Promise.all(offsets.map(readDayWorkflows));
+  return results.flat();
 }
 
 let scheduledTask = null;
@@ -461,7 +629,7 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
         const podImages = {};
         const podLatencies = {};
         const podEgress = {};
-        const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set() };
+        const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set(), items: [] };
 
         while ((record = await cursor.next())) {
           dayPods++;
@@ -553,6 +721,23 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             if (record.memory_usage_bytes) {
               jupyter.memUsageGb += Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
             }
+
+            jupyter.items.push({
+              pod: record.pod,
+              jupyter_user: u,
+              status: record.status || 'Completed',
+              cpu_request: record.cpu_request || '',
+              cpu_limit: record.cpu_limit || '',
+              memory_request: record.memory_request || '',
+              memory_limit: record.memory_limit || '',
+              gpu_limit: record.gpu_limit || '',
+              cpu_usage_cores: Number(record.cpu_usage_cores || 0),
+              memory_usage_bytes: Number(record.memory_usage_bytes || 0),
+              image_version: record.image_version || 'default',
+              uptime_seconds: Number(record.uptime_seconds || 0),
+              date: dateStr,
+              isLive: offset === 0
+            });
           }
         }
         await reader.close();
@@ -566,6 +751,25 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
               if (isNewUser) {
                 jupyter.sessions++;
                 jupyter.users.add(u);
+              }
+
+              if (!jupyter.items.some(it => it.pod === record.pod)) {
+                jupyter.items.push({
+                  pod: record.pod,
+                  jupyter_user: u,
+                  status: record.status || 'Running',
+                  cpu_request: record.cpu_request || '',
+                  cpu_limit: record.cpu_limit || '',
+                  memory_request: record.memory_request || '',
+                  memory_limit: record.memory_limit || '',
+                  gpu_limit: record.gpu_limit || '',
+                  cpu_usage_cores: Number(record.cpu_usage_cores || 0),
+                  memory_usage_bytes: Number(record.memory_usage_bytes || 0),
+                  image_version: record.image_version || 'default',
+                  uptime_seconds: Number(record.uptime_seconds || 0),
+                  date: dateStr,
+                  isLive: true
+                });
               }
 
               const cpuStr = record.cpu_limit || record.cpu_request;
@@ -631,13 +835,14 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             cpuUsage: Number(jupyter.cpuUsage.toFixed(2)),
             memUsageGb: Number(jupyter.memUsageGb.toFixed(2)),
             gpus: jupyter.gpus,
-            users: Array.from(jupyter.users)
+            users: Array.from(jupyter.users),
+            items: jupyter.items
           },
           source: 'parquet'
         };
       } catch (err) {
         if (offset === 0 && Array.isArray(liveRecords) && liveRecords.length > 0) {
-          const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set() };
+          const jupyter = { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: new Set(), items: [] };
           for (const record of liveRecords) {
             if (record.pod && (record.pod.startsWith('jupyter-') || record.jupyter_user)) {
               const u = record.jupyter_user || (record.pod.match(/^jupyter-(.+?)(?:-worker)?$/)?.[1] || 'user');
@@ -670,11 +875,28 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
               }
 
               if (record.cpu_usage_cores) {
-                jupyter.cpuUsage = Number(record.cpu_usage_cores || 0);
+                jupyter.cpuUsage += Number(record.cpu_usage_cores || 0);
               }
               if (record.memory_usage_bytes) {
                 jupyter.memUsageGb = Number(record.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
               }
+
+              jupyter.items.push({
+                pod: record.pod,
+                jupyter_user: u,
+                status: record.status || 'Running',
+                cpu_request: record.cpu_request || '',
+                cpu_limit: record.cpu_limit || '',
+                memory_request: record.memory_request || '',
+                memory_limit: record.memory_limit || '',
+                gpu_limit: record.gpu_limit || '',
+                cpu_usage_cores: Number(record.cpu_usage_cores || 0),
+                memory_usage_bytes: Number(record.memory_usage_bytes || 0),
+                image_version: record.image_version || 'default',
+                uptime_seconds: Number(record.uptime_seconds || 0),
+                date: dateStr,
+                isLive: true
+              });
             }
           }
 
@@ -740,7 +962,8 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
               cpuUsage: Number(jupyter.cpuUsage.toFixed(2)),
               memUsageGb: Number(jupyter.memUsageGb.toFixed(2)),
               gpus: jupyter.gpus,
-              users: Array.from(jupyter.users)
+              users: Array.from(jupyter.users),
+              items: jupyter.items
             },
             source: 'live'
           };
@@ -763,7 +986,16 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           podEgress: {},
           vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
           podErrors: {},
-          jupyter: { sessions: 0, cpuLimit: 0, memLimitGb: 0, cpuUsage: 0, memUsageGb: 0, gpus: 0, users: [] },
+          jupyter: {
+            sessions: 0,
+            cpuLimit: 0,
+            memLimitGb: 0,
+            cpuUsage: 0,
+            memUsageGb: 0,
+            gpus: 0,
+            users: [],
+            items: []
+          },
           source: 'none'
         };
       }
@@ -771,62 +1003,422 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
 
     dayResults = await Promise.all(offsets.map(readDay));
     trends.dailyHistory = dayResults.filter(d => d.source === 'parquet' || d.source === 'live');
+    }
+
+    if (!dayResults || dayResults.length === 0) {
+    dayResults = offsets.map(offset => {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dateStr = targetDate.toISOString().slice(0, 10);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      return {
+        date: dateStr,
+        label: dayLabel,
+        timestamp: targetDate.getTime(),
+        activePods: 0,
+        errorCount: 0,
+        restartCount: 0,
+        cpuCores: 0,
+        memoryMb: 0,
+        avgResponseTimeMs: 0,
+        unreadyContainers: 0,
+        podImages: {},
+        podLatencies: {},
+        totalEgressBytes: 0,
+        podEgress: {},
+        vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
+        podErrors: {},
+        jupyter: {
+          sessions: 0,
+          cpuLimit: 0,
+          memLimitGb: 0,
+          cpuUsage: 0,
+          memUsageGb: 0,
+          gpus: 0,
+          users: [],
+          items: []
+        },
+        source: 'none'
+      };
+    });
+    }
 
     const liveJupyter = (Array.isArray(liveRecords) ? liveRecords : []).filter(
       r => r.pod && (r.pod.startsWith('jupyter-') || r.jupyter_user)
     );
-    let curSessions = liveJupyter.length;
-    let curCpu = liveJupyter.reduce((acc, r) => acc + (r.cpu_usage_cores || 0), 0);
-    let curMemGb = liveJupyter.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0) / (1024 * 1024 * 1024);
-    let curLimCpu = liveJupyter.reduce((acc, r) => {
-      const lim = parseFloat(r.cpu_limit || '0');
-      return acc + (isNaN(lim) ? 0 : lim);
-    }, 0);
-    let curLimMemGb = liveJupyter.reduce((acc, r) => {
-      const lim = parseFloat(r.memory_limit || '0');
-      return acc + (isNaN(lim) ? 0 : lim);
-    }, 0);
-    let curGpus = liveJupyter.reduce((acc, r) => {
-      const g = parseInt(String(r.gpu_limit || '0'), 10);
-      return acc + (isNaN(g) ? 0 : g);
-    }, 0);
 
+    // 1. UID-based Session Extraction
+    const sessionsByUid = new Map();
+
+    // Register live pods from K8s API
+    for (const r of liveJupyter) {
+      const liveStartMs = r.start_time ? new Date(r.start_time).getTime() : (now - (r.uptime_seconds || 0) * 1000);
+      const u = r.jupyter_user || r.pod.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+      const uid = r.uid || `${r.pod}-${Math.floor(liveStartMs / 60000)}`;
+
+      sessionsByUid.set(uid, {
+        id: uid,
+        uid,
+        pod: r.pod,
+        jupyter_user: u,
+        status: r.status || 'Running',
+        startedAt: new Date(liveStartMs).toISOString(),
+        startMs: liveStartMs,
+        uptime_seconds: Number(r.uptime_seconds || 0),
+        cpu_request: r.cpu_request || '',
+        cpu_limit: r.cpu_limit || '',
+        memory_request: r.memory_request || '',
+        memory_limit: r.memory_limit || '',
+        gpu_limit: r.gpu_limit || '',
+        cpu_usage_cores: Number(r.cpu_usage_cores || 0),
+        memory_usage_bytes: Number(r.memory_usage_bytes || 0),
+        image_version: r.image_version || 'default',
+        isLive: true,
+        in24h: true
+      });
+    }
+
+    // Query Prometheus for all historical pod UIDs across 30 days
+    try {
+      const [
+        promPodInfoRes,
+        promPodCreatedRes,
+        promPodLimitsRes,
+        promPodRequestsRes,
+        promPodImagesRes,
+        promPodContainerInfoRes,
+        promPodMemUsageRes,
+        promLastSeenRes,
+        promPhaseScrapesRes
+      ] = await Promise.all([
+        queryPrometheus(`last_over_time(kube_pod_info{namespace="${targetNs}",pod=~"jupyter-.*"}[30d])`),
+        queryPrometheus(`last_over_time(kube_pod_created{namespace="${targetNs}",pod=~"jupyter-.*"}[30d])`),
+        queryPrometheus(`last_over_time(kube_pod_container_resource_limits{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d])`),
+        queryPrometheus(`last_over_time(kube_pod_container_resource_requests{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d])`),
+        queryPrometheus(`last_over_time(container_cpu_usage_seconds_total{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d])`),
+        queryPrometheus(`last_over_time(kube_pod_container_info{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d])`),
+        queryPrometheus(`max by (uid, pod) (max_over_time(container_memory_working_set_bytes{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d]))`),
+        queryPrometheus(`last_over_time(container_last_seen{namespace="${targetNs}",pod=~"jupyter-.*",container="notebook"}[30d])`),
+        queryPrometheus(`count_over_time(kube_pod_status_phase{namespace="${targetNs}",pod=~"jupyter-.*",phase="Running"}[30d])`)
+      ]);
+
+      // Helper to extract UID from metric label or cAdvisor id/name
+      const getUid = (item) => {
+        return item.metric?.uid ||
+          item.metric?.id?.match(/pod([a-f0-9-]{36})/)?.[1] ||
+          item.metric?.name?.match(/_([a-f0-9-]{36})_/)?.[1];
+      };
+
+      // A. Register UIDs from kube_pod_info
+      if (promPodInfoRes?.result) {
+        for (const item of promPodInfoRes.result) {
+          const podName = item.metric?.pod;
+          const uid = item.metric?.uid;
+          if (!podName || !uid) continue;
+
+          if (!sessionsByUid.has(uid)) {
+            const u = podName.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+            sessionsByUid.set(uid, {
+              id: uid,
+              uid,
+              pod: podName,
+              jupyter_user: u,
+              status: 'Completed',
+              startedAt: '',
+              startMs: 0,
+              uptime_seconds: 0,
+              cpu_request: '',
+              cpu_limit: '',
+              memory_request: '',
+              memory_limit: '',
+              gpu_limit: '',
+              cpu_usage_cores: 0,
+              memory_usage_bytes: 0,
+              image_version: 'default',
+              isLive: false,
+              in24h: false
+            });
+          }
+        }
+      }
+
+      // B. Set exact creation start timestamps from kube_pod_created
+      if (promPodCreatedRes?.result) {
+        for (const item of promPodCreatedRes.result) {
+          const uid = item.metric?.uid;
+          const createdSec = parseFloat(item.value?.[1]);
+          if (!uid || isNaN(createdSec) || createdSec <= 0) continue;
+
+          const startMs = createdSec * 1000;
+          if (!sessionsByUid.has(uid)) {
+            const podName = item.metric?.pod || 'jupyter-notebook';
+            const u = podName.replace(/^jupyter-(.+?)(?:-worker)?$/, '$1');
+            sessionsByUid.set(uid, {
+              id: uid,
+              uid,
+              pod: podName,
+              jupyter_user: u,
+              status: 'Completed',
+              startedAt: new Date(startMs).toISOString(),
+              startMs,
+              uptime_seconds: 0,
+              cpu_request: '',
+              cpu_limit: '',
+              memory_request: '',
+              memory_limit: '',
+              gpu_limit: '',
+              cpu_usage_cores: 0,
+              memory_usage_bytes: 0,
+              image_version: 'default',
+              isLive: false,
+              in24h: startMs >= (now - 24 * 3600 * 1000)
+            });
+          } else {
+            const s = sessionsByUid.get(uid);
+            s.startMs = startMs;
+            s.startedAt = new Date(startMs).toISOString();
+            s.in24h = startMs >= (now - 24 * 3600 * 1000);
+          }
+        }
+      }
+
+      // C1. Container images from kube_pod_container_info
+      if (promPodContainerInfoRes?.result) {
+        for (const item of promPodContainerInfoRes.result) {
+          const uid = item.metric?.uid;
+          const img = item.metric?.image || item.metric?.image_spec;
+          if (uid && img && sessionsByUid.has(uid)) {
+            sessionsByUid.get(uid).image_version = img;
+          }
+        }
+      }
+
+      // C2. Container images from cAdvisor (with UID regex matching)
+      if (promPodImagesRes?.result) {
+        for (const item of promPodImagesRes.result) {
+          const uid = getUid(item);
+          const img = item.metric?.image;
+          if (uid && img && sessionsByUid.has(uid)) {
+            const s = sessionsByUid.get(uid);
+            if (!s.image_version || s.image_version === 'default') {
+              s.image_version = img;
+            }
+          }
+        }
+      }
+
+      // D. Container limits
+      if (promPodLimitsRes?.result) {
+        for (const item of promPodLimitsRes.result) {
+          const uid = item.metric?.uid;
+          const res = item.metric?.resource;
+          const val = item.value?.[1];
+          if (uid && res && val && sessionsByUid.has(uid)) {
+            const s = sessionsByUid.get(uid);
+            if (res === 'cpu') s.cpu_limit = String(val);
+            if (res === 'memory') s.memory_limit = String(val);
+          }
+        }
+      }
+
+      // E. Container requests
+      if (promPodRequestsRes?.result) {
+        for (const item of promPodRequestsRes.result) {
+          const uid = item.metric?.uid;
+          const res = item.metric?.resource;
+          const val = item.value?.[1];
+          if (uid && res && val && sessionsByUid.has(uid)) {
+            const s = sessionsByUid.get(uid);
+            if (res === 'cpu') s.cpu_request = String(val);
+            if (res === 'memory') s.memory_request = String(val);
+          }
+        }
+      }
+
+      // F. Memory working set usage
+      if (promPodMemUsageRes?.result) {
+        for (const item of promPodMemUsageRes.result) {
+          const uid = item.metric?.uid;
+          const val = parseFloat(item.value?.[1]);
+          if (uid && !isNaN(val) && val > 0 && sessionsByUid.has(uid)) {
+            sessionsByUid.get(uid).memory_usage_bytes = Math.round(val);
+          }
+        }
+      }
+
+      // G. Compute session wall-clock duration from container_last_seen
+      if (promLastSeenRes?.result) {
+        for (const item of promLastSeenRes.result) {
+          const uid = getUid(item);
+          const lastSeenSec = parseFloat(item.value?.[1]);
+          if (uid && !isNaN(lastSeenSec) && lastSeenSec > 0 && sessionsByUid.has(uid)) {
+            const s = sessionsByUid.get(uid);
+            if (!s.isLive && s.startMs > 0) {
+              const durSec = Math.round((lastSeenSec * 1000 - s.startMs) / 1000);
+              if (durSec > 0) {
+                s.uptime_seconds = durSec;
+              }
+            }
+          }
+        }
+      }
+
+      // H. Fallback duration from active running scrape counts
+      if (promPhaseScrapesRes?.result) {
+        for (const item of promPhaseScrapesRes.result) {
+          const uid = item.metric?.uid;
+          const scrapes = parseFloat(item.value?.[1]);
+          if (uid && !isNaN(scrapes) && scrapes > 0 && sessionsByUid.has(uid)) {
+            const s = sessionsByUid.get(uid);
+            if (!s.isLive && s.uptime_seconds === 0) {
+              s.uptime_seconds = Math.max(60, Math.round(scrapes * 60));
+            }
+          }
+        }
+      }
+
+      // If any completed session still has 0 duration, set a reasonable default
+      for (const s of sessionsByUid.values()) {
+        if (!s.isLive && s.uptime_seconds === 0 && s.startMs > 0) {
+          s.uptime_seconds = 1800; // default 30 mins
+        }
+      }
+    } catch (err) {
+      console.warn('[OPERATIONS] Failed to extract UID-based jupyter metrics from Prometheus:', err.message);
+    }
+
+    // Merge Parquet sessions from cold storage (excluding today to prevent duplicate entries)
+    const todayDateStr = new Date(now).toISOString().slice(0, 10);
+    for (const d of dayResults) {
+      if (d.source === 'live' || d.date === todayDateStr) continue;
+      for (const it of d.jupyter?.items || []) {
+        const itStartMs = it.start_time ? new Date(it.start_time).getTime() : new Date(`${d.date}T12:00:00Z`).getTime();
+        const sKey = it.uid || `${it.pod}-${Math.floor(itStartMs / 60000)}`;
+        if (!sessionsByUid.has(sKey)) {
+          sessionsByUid.set(sKey, {
+            id: sKey,
+            ...it,
+            status: 'Completed',
+            startMs: itStartMs,
+            startedAt: it.start_time || new Date(itStartMs).toISOString(),
+            isLive: false,
+            in24h: false
+          });
+        }
+      }
+    }
+
+    const allSessions = Array.from(sessionsByUid.values()).sort((a, b) => (b.startMs || 0) - (a.startMs || 0));
+    const sessions24h = allSessions.filter(s => s.isLive || s.in24h || (s.startMs && s.startMs >= (now - 24 * 3600 * 1000)));
+    const sessions30d = allSessions;
+
+    // 2. Build 24-Hour Timeline from active session lifespans
     const hourlyJupyterPoints = [];
     for (let i = 24; i >= 0; i--) {
       const ts = now - i * 3600 * 1000;
       const d = new Date(ts);
       const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      const hourStart = ts;
+      const hourEnd = ts + 3600 * 1000;
+
+      let hourSessions = 0;
+      let hourCpuLim = 0;
+      let hourMemLim = 0;
+      let hourCpuUsage = 0;
+      let hourMemUsage = 0;
+      let hourGpus = 0;
+      const hourUsers = new Set();
+
+      for (const s of allSessions) {
+        const sStart = s.startMs || 0;
+        if (!sStart) continue;
+        const sEnd = s.isLive ? now : (s.uptime_seconds > 0 ? (sStart + s.uptime_seconds * 1000) : (sStart + 3600 * 1000));
+        // Overlaps if sStart <= hourEnd and sEnd >= hourStart
+        if (sStart <= hourEnd && sEnd >= hourStart) {
+          hourSessions++;
+          const limC = parseFloat(s.cpu_limit || '0');
+          hourCpuLim += isNaN(limC) ? 0 : limC;
+          const limM = parseFloat(s.memory_limit || '0');
+          hourMemLim += isNaN(limM) ? 0 : (limM > 10 * 1024 * 1024 ? limM / (1024 * 1024 * 1024) : limM);
+          hourCpuUsage += Number(s.cpu_usage_cores || 0);
+          hourMemUsage += Number(s.memory_usage_bytes || 0) / (1024 * 1024 * 1024);
+          const g = parseInt(String(s.gpu_limit || '0'), 10);
+          hourGpus += isNaN(g) ? 0 : g;
+          if (s.jupyter_user || s.pod) hourUsers.add(s.jupyter_user || s.pod);
+        }
+      }
+
       hourlyJupyterPoints.push({
         time: timeStr,
         date: d.toISOString().slice(0, 10),
         timestamp: ts,
-        sessions: curSessions,
-        cpuLimit: Number(curLimCpu.toFixed(1)),
-        memLimitGb: Number(curLimMemGb.toFixed(1)),
-        cpuUsage: Number(curCpu.toFixed(2)),
-        memUsageGb: Number(curMemGb.toFixed(2)),
-        gpus: curGpus,
-        usersCount: new Set(liveJupyter.map(j => j.jupyter_user || j.pod)).size
+        sessions: hourSessions,
+        cpuLimit: Number(hourCpuLim.toFixed(1)),
+        memLimitGb: Number(hourMemLim.toFixed(1)),
+        cpuUsage: Number(hourCpuUsage.toFixed(2)),
+        memUsageGb: Number(hourMemUsage.toFixed(2)),
+        gpus: hourGpus,
+        usersCount: hourUsers.size
       });
     }
 
-    const dailyJupyterPoints = dayResults.map(d => ({
-      time: d.label,
-      date: d.date,
-      timestamp: d.timestamp,
-      sessions: d.jupyter?.sessions || 0,
-      cpuLimit: d.jupyter?.cpuLimit || 0,
-      memLimitGb: d.jupyter?.memLimitGb || 0,
-      cpuUsage: d.jupyter?.cpuUsage || 0,
-      memUsageGb: d.jupyter?.memUsageGb || 0,
-      gpus: d.jupyter?.gpus || 0,
-      usersCount: (d.jupyter?.users || []).length
-    }));
+    // 3. Build 30-Day Timeline from active sessions
+    const dailyJupyterPoints = dayResults.map(d => {
+      const daySessions = allSessions.filter(s => {
+        if (!s.startMs) return false;
+        const dStr = new Date(s.startMs).toISOString().slice(0, 10);
+        return dStr === d.date;
+      });
 
-    trends.hourlyJupyterSessions = { points: hourlyJupyterPoints };
-    trends.dailyJupyterSessions = { points: dailyJupyterPoints };
-    trends.jupyterSessions = trends.dailyJupyterSessions;
-  }
+      let dayLimCpu = d.jupyter?.cpuLimit || 0;
+      let dayLimMem = d.jupyter?.memLimitGb || 0;
+      let dayUsedCpu = d.jupyter?.cpuUsage || 0;
+      let dayUsedMem = d.jupyter?.memUsageGb || 0;
+      let dayGpus = d.jupyter?.gpus || 0;
+      const dayUsers = new Set(d.jupyter?.users || []);
+
+      for (const s of daySessions) {
+        const cLim = parseFloat(s.cpu_limit || '0');
+        if (!isNaN(cLim) && cLim > 0) dayLimCpu = Math.max(dayLimCpu, cLim);
+        const mLim = parseFloat(s.memory_limit || '0');
+        if (!isNaN(mLim) && mLim > 0) {
+          const mGb = mLim > 10 * 1024 * 1024 ? mLim / (1024 * 1024 * 1024) : mLim;
+          dayLimMem = Math.max(dayLimMem, mGb);
+        }
+        if (s.cpu_usage_cores > 0) dayUsedCpu = Math.max(dayUsedCpu, s.cpu_usage_cores);
+        if (s.memory_usage_bytes > 0) dayUsedMem = Math.max(dayUsedMem, s.memory_usage_bytes / (1024 * 1024 * 1024));
+        const g = parseInt(String(s.gpu_limit || '0'), 10);
+        if (!isNaN(g)) dayGpus = Math.max(dayGpus, g);
+        if (s.jupyter_user) dayUsers.add(s.jupyter_user);
+      }
+
+      return {
+        time: d.label,
+        date: d.date,
+        timestamp: d.timestamp,
+        sessions: Math.max(d.jupyter?.sessions || 0, daySessions.length),
+        cpuLimit: Number(dayLimCpu.toFixed(1)),
+        memLimitGb: Number(dayLimMem.toFixed(1)),
+        cpuUsage: Number(dayUsedCpu.toFixed(2)),
+        memUsageGb: Number(dayUsedMem.toFixed(2)),
+        gpus: dayGpus,
+        usersCount: dayUsers.size
+      };
+    });
+
+    trends.hourlyJupyterSessions = {
+      points: hourlyJupyterPoints,
+      items: sessions24h
+    };
+    trends.dailyJupyterSessions = {
+      points: dailyJupyterPoints,
+      items: sessions30d
+    };
+    trends.jupyterSessions = {
+      points: dailyJupyterPoints,
+      items: sessions30d,
+      items24h: sessions24h,
+      items30d: sessions30d
+    };
 
   // 2. Multi-day Historical Daily Datasets from cold Parquet storage
   const activeDailyPodsSet = new Set();
@@ -1718,5 +2310,7 @@ module.exports = {
   deleteHistoricTelemetry,
   initTelemetryScheduler,
   getOperationsTrends,
-  getAnalyticsTrends
+  getAnalyticsTrends,
+  getArchivedWorkflows,
+  extractWorkflowMetricsForDate
 };

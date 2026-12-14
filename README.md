@@ -33,6 +33,82 @@ GitArgo provides two ways to track workflow executions:
 1.  **Kubernetes API (Primary)**: If Kubernetes credentials are provided, GitArgo fetches live workflow status, node trees, and pod information directly from the cluster.
 2.  **Loki Fallback**: If Kubernetes access is unavailable, GitArgo automatically falls back to querying the configured Log Viewer (Loki) for workflow labels. This allows monitoring historical and active executions even without direct cluster access.
 
+## Cold Parquet Storage & Long-Term Telemetry Metrics
+
+GitArgo automatically archives hot telemetry into columnar Apache Parquet files stored in an S3-compatible object store. Files are structured using standard **Hive-style partitioning** (`key=value`), enabling partition pruning and direct integration with **Grafana** (via the Parquet datasource or Amazon Athena/DuckDB):
+
+```text
+s3://<bucket>/<prefix>/dataset=<operations|analytics|workflows>/namespace=<namespace>/year=<YYYY>/month=<MM>/day=<DD>/data.parquet
+```
+
+### 1. Operations Telemetry Dataset (`dataset=operations`)
+Stored in Hive partitions `dataset=operations/namespace=<ws>/year=YYYY/month=MM/day=DD/data.parquet`:
+
+| Metric / Field | Parquet Type | Description | Unit / Example |
+| :--- | :--- | :--- | :--- |
+| `timestamp` | `INT64` | Epoch timestamp in milliseconds | `1765377600000` |
+| `timestamp_iso` | `UTF8` | ISO 8601 UTC timestamp | `"2026-12-10T14:00:00.000Z"` |
+| `namespace` | `UTF8` | Target Kubernetes workspace namespace | `"hub-test-ws1"` |
+| `pod` | `UTF8` | Workload pod name | `"jupyter-daniel-worker"`, `"eoapi-stac-7c85..."` |
+| `container` | `UTF8` | Container name within the pod | `"notebook"`, `"stac"`, `"main"` |
+| `status` | `UTF8` | Lifecycle phase / state | `"Running"`, `"CrashLoopBackOff"`, `"Completed"` |
+| `uptime_seconds` | `DOUBLE` | Uptime duration since container start | Seconds (e.g. `86400`) |
+| `restart_count` | `INT64` | Container restart frequency | Integer (e.g. `0`, `3`) |
+| `error_count` | `INT64` | Log errors & fatal exceptions extracted from Loki | Integer (e.g. `24`) |
+| `cpu_usage_cores` | `DOUBLE` | Live CPU consumption rate | Cores (e.g. `0.45`) |
+| `memory_usage_bytes` | `DOUBLE` | Working set memory consumption | Bytes (e.g. `536870912` = 512MB) |
+| `vulnerabilities_critical` | `INT64` | Critical CVEs from Trivy vulnerability audits | Integer count (e.g. `0`, `2`) |
+| `vulnerabilities_high` | `INT64` | High severity CVE count | Integer count (e.g. `5`) |
+| `vulnerabilities_medium` | `INT64` | Medium severity CVE count | Integer count (e.g. `14`) |
+| `vulnerabilities_low` | `INT64` | Low severity CVE count | Integer count (e.g. `28`) |
+| `image_version` | `UTF8` *(opt)* | Full container image specification with tag | `"registry.gitlab.com/...:v1.2.0"` |
+| `is_ready` | `BOOLEAN` *(opt)* | Container readiness probe status | `true` (Passing) / `false` (Failing) |
+| `avg_response_time_ms` | `DOUBLE` *(opt)* | Ingress HTTP response latency | Milliseconds (e.g. `45.2`) |
+| `egress_bytes` | `DOUBLE` *(opt)* | Outbound external network transfer from NetObserv eBPF | Bytes (e.g. `10485760`) |
+| `jupyter_user` | `UTF8` *(opt)* | Authenticated JupyterHub username for interactive worker pods | `"daniel"` |
+| `cpu_request` | `UTF8` *(opt)* | Guaranteed CPU resource allocation | Cores or millicores (e.g. `"500m"`, `"1.0"`) |
+| `cpu_limit` | `UTF8` *(opt)* | Maximum CPU limit constraint | Cores (e.g. `"2.0"`) |
+| `memory_request` | `UTF8` *(opt)* | Guaranteed RAM allocation | Bytes or formatted suffix (e.g. `"1.8G"`, `"1932735283"`) |
+| `memory_limit` | `UTF8` *(opt)* | Maximum RAM limit constraint | Bytes or formatted suffix (e.g. `"2G"`, `"2147483648"`) |
+| `gpu_limit` | `UTF8` *(opt)* | Allocated NVIDIA GPU count | Integer string (e.g. `"1"`, `"0"`) |
+
+### 2. Analytics Telemetry Dataset (`dataset=analytics`)
+Stored in Hive partitions `dataset=analytics/namespace=<ws>/year=YYYY/month=MM/day=DD/data.parquet`:
+
+| Metric / Field | Parquet Type | Description | Unit / Example |
+| :--- | :--- | :--- | :--- |
+| `timestamp` | `INT64` | Epoch timestamp in milliseconds | `1765377600000` |
+| `timestamp_iso` | `UTF8` | ISO 8601 UTC timestamp | `"2026-12-10T14:00:00.000Z"` |
+| `namespace` | `UTF8` | Target Kubernetes workspace namespace | `"hub-test-ws1"` |
+| `app_type` | `UTF8` | Workspace application or suite service identifier | `"eoapi-stac"`, `"eoapi-titiler"`, `"eoapi-tipg"`, `"workspace-ui"`, `"matomo-spa"` |
+| `endpoint` | `UTF8` | Ingress endpoint route or URL path | `"/search"`, `"/collections/dem/tiles"`, `"/items"` |
+| `method` | `UTF8` | HTTP request verb | `"GET"`, `"POST"`, `"PUT"`, `"DELETE"`, `"PATCH"` |
+| `status_code` | `INT64` | HTTP response status code | `200`, `201`, `400`, `404`, `500` |
+| `request_count` | `INT64` | Aggregated request volume for the endpoint/method | Integer count (e.g. `250`) |
+| `event_category` | `UTF8` | Telemetry event classification | `"search"`, `"collection_access"`, `"item_access"`, `"catalog_browse"`, `"render_layer"`, `"vector_query"`, `"presigned_download"`, `"pageview"`, `"custom_event"` |
+| `event_action` | `UTF8` | Specific operational action executed | `"query_items"`, `"render_tiles"`, `"download_file"`, `"create_collection"` |
+| `event_name` | `UTF8` | Target entity, collection ID, layer name, or S3 key | `"sentinel-2-l2a"`, `"data/results.tif"`, `"/"` |
+| `details_json` | `UTF8` | Extended JSON payload with service-specific metadata | `{"type":"catalog_search","method":"GET"}` |
+
+### 3. Argo Workflows Telemetry Dataset (`dataset=workflows`)
+Stored in Hive partitions `dataset=workflows/namespace=<ws>/year=YYYY/month=MM/day=DD/data.parquet`:
+
+| Metric / Field | Parquet Type | Description | Unit / Example |
+| :--- | :--- | :--- | :--- |
+| `timestamp` | `INT64` | Epoch timestamp in milliseconds (Workflow start time) | `1765377600000` |
+| `timestamp_iso` | `UTF8` | ISO 8601 UTC timestamp | `"2026-12-10T14:00:00.000Z"` |
+| `namespace` | `UTF8` | Target Kubernetes workspace namespace | `"hub-test-ws1"` |
+| `name` | `UTF8` | Argo Workflow execution resource name | `"cwl-copernicus-dem-x7z9"` |
+| `user` | `UTF8` | Authenticated creator username | `"daniel"`, `"alice"`, `"system"` |
+| `phase` | `UTF8` | Terminal or current execution phase | `"Succeeded"`, `"Failed"`, `"Running"`, `"Error"` |
+| `progress` | `UTF8` | Step/DAG task completion fraction | `"3/3"`, `"1/2"` |
+| `started_at` | `UTF8` *(opt)* | Start timestamp string from workflow status | `"2026-12-10T14:00:00Z"` |
+| `finished_at` | `UTF8` *(opt)* | Completion timestamp string from workflow status | `"2026-12-10T14:15:30Z"` |
+| `duration_seconds` | `DOUBLE` | Total wall-clock execution duration | Seconds (e.g. `930`) |
+| `cpu_duration_seconds` | `DOUBLE` | Cumulative CPU core duration across all pods | Core-Seconds (e.g. `1860`) |
+| `memory_duration_bytes` | `DOUBLE` | Cumulative RAM consumption duration across all pods | Byte-Seconds (e.g. `4000000000`) |
+| `details_json` | `UTF8` *(opt)* | Workflow metadata, entrypoint template, node count | `{"nodeCount":6,"template":"cwl-runner"}` |
+
 ## Getting Started
 
 ### Prerequisites
