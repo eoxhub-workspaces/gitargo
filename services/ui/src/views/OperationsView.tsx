@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from "react";
+import React, { useEffect, useState, useCallback, useMemo } from "react";
 import {
   getOperationsTelemetry,
   clearHistoricTelemetry,
@@ -107,6 +107,9 @@ export const OperationsView: React.FC = () => {
   const [egressCollapsed, setEgressCollapsed] = useState(false);
   const [vulnsCollapsed, setVulnsCollapsed] = useState(false);
   const [jupyterCollapsed, setJupyterCollapsed] = useState(false);
+  const [workflowsCollapsed, setWorkflowsCollapsed] = useState(false);
+  const [workflowsTimeRange, setWorkflowsTimeRange] = useState<"24h" | "30d">("24h");
+  const [workflowsActiveMetric, setWorkflowsActiveMetric] = useState<string>("all");
 
   const [activeModal, setActiveModal] = useState<"pods" | "crashes" | "certs" | "resources" | "vulns" | null>(null);
   const [reportLoading, setReportLoading] = useState(false);
@@ -175,7 +178,23 @@ export const OperationsView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const filename = `gitargo-operations-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.md`;
+    const filename = `operations-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.md`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(`Downloaded ${filename}`);
+  };
+
+  const handleDownloadHtml = () => {
+    if (!reportData?.html && !reportData?.markdown) return;
+    const content = reportData.html || reportData.markdown;
+    const blob = new Blob([content], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const filename = `operations-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.html`;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
@@ -248,6 +267,22 @@ export const OperationsView: React.FC = () => {
   const vulns = summary.vulnerabilities || { critical: 0, high: 0, medium: 0, low: 0 };
   const totalVulns = (vulns.critical || 0) + (vulns.high || 0) + (vulns.medium || 0) + (vulns.low || 0);
 
+  const workflows = data?.workflows || {
+    total: 0,
+    running: 0,
+    succeeded: 0,
+    failed: 0,
+    totalCpuDurationSeconds: 0,
+    totalMemoryDurationBytes: 0,
+    hourlyTrend: [],
+    dailyTrend: [],
+    items: []
+  };
+
+  const workflowPoints = workflowsTimeRange === "24h"
+    ? (workflows.hourlyTrend && workflows.hourlyTrend.length > 0 ? workflows.hourlyTrend : [])
+    : (workflows.dailyTrend && workflows.dailyTrend.length > 0 ? workflows.dailyTrend : []);
+
   // Determine overall workspace health state
   const isCritical = failingPods.length > 0 || certificates.some((c) => c.isExpired);
   const isWarning = !isCritical && (hasSpikes || expiringCerts.length > 0 || hasCriticalVulns);
@@ -311,7 +346,23 @@ export const OperationsView: React.FC = () => {
     ? `${totalJupyterLimCpu.toFixed(1)} Cores Limit (${totalJupyterReqCpu.toFixed(1)} Req)`
     : (jupyterSessions.length > 0 ? "Dynamic" : "0 Cores");
 
-  const jupyterPoints = data?.trends?.jupyterSessions?.points || [];
+  const jupyterPoints = jupyterTimeRange === "24h"
+    ? ((data?.trends as any)?.hourlyJupyterSessions?.points || (data?.trends as any)?.jupyterSessions?.points || [])
+    : ((data?.trends as any)?.dailyJupyterSessions?.points || (data?.trends as any)?.jupyterSessions?.points || []);
+
+  const peakJupyterSessions = Math.max(0, ...jupyterPoints.map((p: any) => p.sessions || 0));
+  const peakJupyterCpu = Math.max(0, ...jupyterPoints.map((p: any) => p.cpuLimit || p.cpuUsage || 0));
+  const peakJupyterMemGb = Math.max(0, ...jupyterPoints.map((p: any) => p.memLimitGb || p.memUsageGb || 0));
+  const peakJupyterGpus = Math.max(0, ...jupyterPoints.map((p: any) => p.gpus || 0));
+
+  const displayJupyterSessions = jupyterSessions.length > 0 ? jupyterSessions.length : peakJupyterSessions;
+  const displayJupyterCpuText = jupyterSessions.length > 0
+    ? allocatedCpuText
+    : (peakJupyterCpu > 0 ? `${peakJupyterCpu.toFixed(1)} Cores Peak` : "0 Cores");
+  const displayJupyterMemText = jupyterSessions.length > 0
+    ? allocatedMemText
+    : (peakJupyterMemGb > 0 ? `${peakJupyterMemGb.toFixed(1)} GB Peak` : "0 B");
+  const displayJupyterGpus = jupyterSessions.length > 0 ? totalGpus : peakJupyterGpus;
 
   // Formatting Loki data with per-pod curves, excluding "unknown"
   const rawHourlyData = data?.trends?.hourlyLogErrors;
@@ -327,10 +378,52 @@ export const OperationsView: React.FC = () => {
     (p) => p && p !== "unknown"
   );
 
+  const detectedLogPods = activeLogPods.length > 0
+    ? activeLogPods
+    : Array.from(
+        logPoints.reduce((acc, pt) => {
+          for (const k of Object.keys(pt)) {
+            if (k !== "time" && k !== "timestamp" && k !== "totalErrors" && k !== "date" && k !== "unknown") {
+              if (Number((pt as any)[k]) > 0) acc.add(k);
+            }
+          }
+          return acc;
+        }, new Set<string>())
+      );
+
+  const periodTotalErrors = logPoints.reduce((sum, p) => sum + (Number(p.totalErrors) || 0), 0);
+  const displayedTotalErrors = periodTotalErrors > 0 ? periodTotalErrors : totalLogErrors;
+
   // Real recorded daily history from cold storage
   const dailyHistory = (data?.trends?.dailyHistory || []).filter(
-    (d) => d.activePods > 0 || d.errorCount > 0 || d.restartCount > 0 || d.vulnerabilities?.critical > 0
+    (d) =>
+      d.activePods > 0 ||
+      d.errorCount > 0 ||
+      d.restartCount > 0 ||
+      d.source === "live" ||
+      (d.vulnerabilities?.critical || 0) > 0 ||
+      (d.vulnerabilities?.high || 0) > 0
   );
+
+  const dailyVulnsData = (dailyHistory || []).map((d) => ({
+    ...d,
+    critical: d.vulnerabilities?.critical || 0,
+    high: d.vulnerabilities?.high || 0,
+    medium: d.vulnerabilities?.medium || 0,
+    low: d.vulnerabilities?.low || 0,
+    total:
+      (d.vulnerabilities?.critical || 0) +
+      (d.vulnerabilities?.high || 0) +
+      (d.vulnerabilities?.medium || 0) +
+      (d.vulnerabilities?.low || 0)
+  }));
+  if (dailyVulnsData.length > 0 && totalVulns > 0 && dailyVulnsData[dailyVulnsData.length - 1].total === 0) {
+    dailyVulnsData[dailyVulnsData.length - 1].critical = vulns.critical || 0;
+    dailyVulnsData[dailyVulnsData.length - 1].high = vulns.high || 0;
+    dailyVulnsData[dailyVulnsData.length - 1].medium = vulns.medium || 0;
+    dailyVulnsData[dailyVulnsData.length - 1].low = vulns.low || 0;
+    dailyVulnsData[dailyVulnsData.length - 1].total = totalVulns;
+  }
 
   // Latency trends points from trends.latencyTrend (24h) or trends.dailyLatency (30d)
   const activeLatencySource = latencyTimeRange === "24h"
@@ -597,10 +690,10 @@ export const OperationsView: React.FC = () => {
         iconColor="#e11d48"
         icon={<ExclamationTriangleIcon className="h-4 w-4" />}
         badge={{
-          text: totalLogErrors > 0 ? `${totalLogErrors} Errors` : "Healthy",
-          variant: totalLogErrors > 0 ? "danger" : "success"
+          text: displayedTotalErrors > 0 ? `${displayedTotalErrors} Errors` : "Healthy",
+          variant: displayedTotalErrors > 0 ? "danger" : "success"
         }}
-        summaryCount={totalLogErrors.toLocaleString()}
+        summaryCount={displayedTotalErrors.toLocaleString()}
         summaryLabel="errors"
         isCollapsed={errorsCollapsed}
         onCollapseChange={setErrorsCollapsed}
@@ -608,8 +701,7 @@ export const OperationsView: React.FC = () => {
         timeRange={errorsTimeRange}
         onTimeRangeChange={setErrorsTimeRange}
         metrics={[
-          { id: "errors", label: "Log Errors", value: totalLogErrors.toLocaleString(), color: "#e11d48" },
-          { id: "rate", label: "Error Rate", value: `${(totalLogErrors / (errorsTimeRange === "30d" ? 43200 : 1440)).toFixed(2)}/min`, color: "#f59e0b" }
+          { id: "errors", label: "Log Errors", value: displayedTotalErrors.toLocaleString(), color: "#e11d48" }
         ]}
         activeMetric={errorsActiveMetric}
         onSelectMetric={(m) => setErrorsActiveMetric(m as any)}
@@ -626,6 +718,7 @@ export const OperationsView: React.FC = () => {
                   content={({ active, payload, label }) => {
                     if (!active || !payload || !payload.length) return null;
                     const activeEntries = payload.filter((p) => Number(p.value) > 0);
+                    const sortedEntries = activeEntries.slice().sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
                     const totalErrors = activeEntries.reduce((sum, p) => sum + Number(p.value || 0), 0);
                     return (
                       <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1.5 max-w-xs">
@@ -633,9 +726,9 @@ export const OperationsView: React.FC = () => {
                           <span>{label}</span>
                           <span className="text-rose-600 font-bold">{totalErrors.toLocaleString()} errors</span>
                         </div>
-                        {activeEntries.length > 0 ? (
+                        {sortedEntries.length > 0 ? (
                           <div className="space-y-1 max-h-48 overflow-y-auto">
-                            {activeEntries.map((p, idx) => (
+                            {sortedEntries.map((p, idx) => (
                               <div key={idx} className="flex justify-between items-center space-x-2">
                                 <span className="flex items-center truncate">
                                   <span
@@ -655,19 +748,15 @@ export const OperationsView: React.FC = () => {
                     );
                   }}
                 />
-                {activeLogPods.length > 0 ? (
-                  activeLogPods.map((pod, idx) => (
-                    <Bar
-                      key={pod}
-                      dataKey={pod}
-                      name={simplifyPodName(pod)}
-                      stackId="errors"
-                      fill={POD_COLORS[idx % POD_COLORS.length]}
-                    />
-                  ))
-                ) : (
-                  <Bar dataKey="totalErrors" name="Log Errors" fill="#e11d48" radius={[4, 4, 0, 0]} />
-                )}
+                {(detectedLogPods.length > 0 ? detectedLogPods : ["totalErrors"]).map((pod, idx) => (
+                  <Bar
+                    key={pod}
+                    dataKey={pod}
+                    name={pod === "totalErrors" ? "Errors" : simplifyPodName(pod)}
+                    stackId="errors"
+                    fill={POD_COLORS[idx % POD_COLORS.length]}
+                  />
+                ))}
               </BarChart>
             </ResponsiveContainer>
           ) : (
@@ -722,15 +811,16 @@ export const OperationsView: React.FC = () => {
                   content={({ active, payload, label }) => {
                     if (!active || !payload || !payload.length) return null;
                     const activeEntries = payload.filter((p) => Number(p.value) > 0);
+                    const sortedEntries = activeEntries.slice().sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
                     return (
                       <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1.5 max-w-xs">
                         <div className="font-bold text-gray-800 border-b border-gray-100 pb-1 flex justify-between">
                           <span>{label}</span>
                           <span className="text-blue-600 font-bold">Response Times</span>
                         </div>
-                        {activeEntries.length > 0 ? (
+                        {sortedEntries.length > 0 ? (
                           <div className="space-y-1 max-h-48 overflow-y-auto">
-                            {activeEntries.map((p, idx) => (
+                            {sortedEntries.map((p, idx) => (
                               <div key={idx} className="flex justify-between items-center space-x-2">
                                 <span className="flex items-center truncate">
                                   <span
@@ -814,8 +904,7 @@ export const OperationsView: React.FC = () => {
         timeRange={egressTimeRange}
         onTimeRangeChange={setEgressTimeRange}
         metrics={[
-          { id: "egress", label: "Total Egress", value: formatBytes(totalEgressBytes), color: "#6366f1" },
-          { id: "rate", label: "Avg Rate", value: `${(totalEgressBytes / (egressTimeRange === "30d" ? 2592000 : 86400) / 1024).toFixed(1)} KB/s`, color: "#0d9488" }
+          { id: "egress", label: "Total Egress", value: formatBytes(totalEgressBytes), color: "#6366f1" }
         ]}
         activeMetric={egressActiveMetric}
         onSelectMetric={(m) => setEgressActiveMetric(m as any)}
@@ -845,6 +934,7 @@ export const OperationsView: React.FC = () => {
                   content={({ active, payload, label }) => {
                     if (!active || !payload || !payload.length) return null;
                     const activeEntries = payload.filter((p) => Number(p.value) > 0);
+                    const sortedEntries = activeEntries.slice().sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
                     const totalBytes = activeEntries.reduce((sum, p) => sum + Number(p.value || 0), 0);
                     return (
                       <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1.5 max-w-xs">
@@ -852,9 +942,9 @@ export const OperationsView: React.FC = () => {
                           <span>{label}</span>
                           <span className="text-emerald-700 font-bold">{formatBytes(totalBytes)}</span>
                         </div>
-                        {activeEntries.length > 0 ? (
+                        {sortedEntries.length > 0 ? (
                           <div className="space-y-1 max-h-48 overflow-y-auto">
-                            {activeEntries.map((p, idx) => (
+                            {sortedEntries.map((p, idx) => (
                               <div key={idx} className="flex justify-between items-center space-x-2">
                                 <span className="flex items-center truncate">
                                   <span
@@ -941,7 +1031,7 @@ export const OperationsView: React.FC = () => {
         >
           <div className="h-60 w-full pt-1">
             <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={dailyHistory} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
+              <AreaChart data={dailyVulnsData} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
                 <defs>
                   <linearGradient id="critGrad" x1="0" y1="0" x2="0" y2="1">
                     <stop offset="5%" stopColor="#e11d48" stopOpacity={0.4} />
@@ -955,11 +1045,36 @@ export const OperationsView: React.FC = () => {
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="label" tick={{ fontSize: 11 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
-                <Tooltip />
+                <Tooltip
+                  content={({ active, payload, label }) => {
+                    if (!active || !payload || !payload.length) return null;
+                    const sorted = payload.slice().sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
+                    const total = payload.reduce((sum, p) => sum + Number(p.value || 0), 0);
+                    return (
+                      <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1.5 max-w-xs">
+                        <div className="font-bold text-gray-800 border-b border-gray-100 pb-1 flex justify-between">
+                          <span>{label}</span>
+                          <span className="text-rose-600 font-bold">{total.toLocaleString()} CVEs</span>
+                        </div>
+                        <div className="space-y-1">
+                          {sorted.map((p, idx) => (
+                            <div key={idx} className="flex justify-between items-center space-x-2">
+                              <span className="flex items-center">
+                                <span className="w-2 h-2 rounded-full mr-1.5" style={{ backgroundColor: p.color }} />
+                                <span className="font-medium text-gray-700">{p.name}</span>
+                              </span>
+                              <span className="font-mono font-bold text-gray-900">{Number(p.value).toLocaleString()}</span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
                 {(vulnsActiveMetric === "all" || vulnsActiveMetric === "critical") && (
                   <Area
                     type="monotone"
-                    dataKey="vulnerabilities.critical"
+                    dataKey="critical"
                     name="Critical CVEs"
                     stroke="#e11d48"
                     fillOpacity={1}
@@ -969,7 +1084,7 @@ export const OperationsView: React.FC = () => {
                 {(vulnsActiveMetric === "all" || vulnsActiveMetric === "high") && (
                   <Area
                     type="monotone"
-                    dataKey="vulnerabilities.high"
+                    dataKey="high"
                     name="High CVEs"
                     stroke="#f97316"
                     fillOpacity={1}
@@ -979,7 +1094,7 @@ export const OperationsView: React.FC = () => {
                 {(vulnsActiveMetric === "all" || vulnsActiveMetric === "medium") && (
                   <Area
                     type="monotone"
-                    dataKey="vulnerabilities.medium"
+                    dataKey="medium"
                     name="Medium CVEs"
                     stroke="#ca8a04"
                     fillOpacity={0.3}
@@ -989,7 +1104,7 @@ export const OperationsView: React.FC = () => {
                 {(vulnsActiveMetric === "all" || vulnsActiveMetric === "low") && (
                   <Area
                     type="monotone"
-                    dataKey="vulnerabilities.low"
+                    dataKey="low"
                     name="Low CVEs"
                     stroke="#2563eb"
                     fillOpacity={0.3}
@@ -1029,10 +1144,10 @@ export const OperationsView: React.FC = () => {
           iconColor="#4f46e5"
           icon={<CommandLineIcon className="h-4 w-4" />}
           badge={{
-            text: jupyterSessions.length > 0 ? `${jupyterSessions.length} Active ${jupyterSessions.length === 1 ? "Session" : "Sessions"}` : "Idle",
-            variant: jupyterSessions.length > 0 ? "success" : "neutral"
+            text: displayJupyterSessions > 0 ? `${displayJupyterSessions} ${jupyterSessions.length > 0 ? "Active" : "Recorded"} ${displayJupyterSessions === 1 ? "Session" : "Sessions"}` : "Idle",
+            variant: displayJupyterSessions > 0 ? "success" : "neutral"
           }}
-          summaryCount={jupyterSessions.length}
+          summaryCount={displayJupyterSessions}
           summaryLabel="sessions"
           isCollapsed={jupyterCollapsed}
           onCollapseChange={setJupyterCollapsed}
@@ -1040,10 +1155,10 @@ export const OperationsView: React.FC = () => {
           timeRange={jupyterTimeRange}
           onTimeRangeChange={setJupyterTimeRange}
           metrics={[
-            { id: "sessions", label: "Sessions", value: jupyterSessions.length, color: "#4f46e5" },
-            { id: "cpu", label: "Allocated CPU", value: allocatedCpuText, color: "#0284c7" },
-            { id: "mem", label: "Allocated Memory", value: allocatedMemText, color: "#10b981" },
-            { id: "gpus", label: "Active GPUs", value: totalGpus, color: "#8b5cf6" }
+            { id: "sessions", label: "Sessions", value: displayJupyterSessions, color: "#4f46e5" },
+            { id: "cpu", label: "Allocated CPU", value: displayJupyterCpuText, color: "#0284c7" },
+            { id: "mem", label: "Allocated Memory", value: displayJupyterMemText, color: "#10b981" },
+            { id: "gpus", label: "Active GPUs", value: displayJupyterGpus, color: "#8b5cf6" }
           ]}
           activeMetric={jupyterMetricMode}
           onSelectMetric={(m) => setJupyterMetricMode(m as any)}
@@ -1190,6 +1305,166 @@ export const OperationsView: React.FC = () => {
               </ResponsiveContainer>
             </div>
           )}
+        </MetricChartCard>
+      )}
+
+      {/* Argo Workflows Tracking */}
+      {(workflows.total > 0 || workflows.items?.length > 0) && (
+        <MetricChartCard
+          title="Argo Workflows Execution & Resource Runtimes"
+          subtitle="Batch workflow and processing pipeline executions, lifecycle status, and cumulative CPU/RAM runtimes"
+          iconColor="#0284c7"
+          icon={<CommandLineIcon className="h-4 w-4" />}
+          badge={{
+            text: workflows.running > 0 ? `${workflows.running} Running` : `${workflows.succeeded} Succeeded`,
+            variant: workflows.failed > 0 ? "warning" : "success"
+          }}
+          summaryCount={workflows.total.toLocaleString()}
+          summaryLabel="executions"
+          isCollapsed={workflowsCollapsed}
+          onCollapseChange={setWorkflowsCollapsed}
+          hasRangeToggle={true}
+          timeRange={workflowsTimeRange}
+          onTimeRangeChange={setWorkflowsTimeRange}
+          metrics={[
+            { id: "all", label: "Total", value: workflows.total, color: "#475569" },
+            { id: "succeeded", label: "Succeeded", value: workflows.succeeded, color: "#10b981" },
+            { id: "running", label: "Running", value: workflows.running, color: "#0284c7" },
+            { id: "failed", label: "Failed", value: workflows.failed, color: "#ef4444" },
+            { id: "cpu", label: "CPU Time", value: `${(workflows.totalCpuDurationSeconds / 3600).toFixed(1)} Core-Hrs`, color: "#0284c7" },
+            { id: "mem", label: "RAM Time", value: `${(workflows.totalMemoryDurationBytes / (1024 * 1024 * 1024 * 3600)).toFixed(1)} GB-Hrs`, color: "#8b5cf6" }
+          ]}
+          activeMetric={workflowsActiveMetric}
+          onSelectMetric={(m) => setWorkflowsActiveMetric(m as any)}
+          borderClassName="border-sky-100"
+          bottomContent={
+            workflows.items?.length > 0 ? (
+              <div className="bg-white rounded-lg border border-gray-200 shadow-2xs overflow-hidden pt-1">
+                <div className="overflow-x-auto">
+                  <table className="min-w-full divide-y divide-gray-200 text-xs">
+                    <thead className="bg-gray-50 font-semibold text-gray-600 uppercase">
+                      <tr>
+                        <th className="px-4 py-2.5 text-left">Workflow Execution</th>
+                        <th className="px-4 py-2.5 text-left">Creator</th>
+                        <th className="px-4 py-2.5 text-left">Status</th>
+                        <th className="px-4 py-2.5 text-left">Progress</th>
+                        <th className="px-4 py-2.5 text-left">Duration</th>
+                        <th className="px-4 py-2.5 text-left">CPU Runtime</th>
+                        <th className="px-4 py-2.5 text-left">RAM Runtime</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-200 bg-white">
+                      {workflows.items
+                        .filter(wf => {
+                          if (workflowsActiveMetric === "succeeded") return wf.phase === "Succeeded";
+                          if (workflowsActiveMetric === "running") return wf.phase === "Running";
+                          if (workflowsActiveMetric === "failed") return wf.phase === "Failed" || wf.phase === "Error";
+                          return true;
+                        })
+                        .map((wf, idx) => {
+                          const statusBg =
+                            wf.phase === "Succeeded"
+                              ? "bg-emerald-100 text-emerald-800"
+                              : wf.phase === "Running"
+                              ? "bg-sky-100 text-sky-800"
+                              : wf.phase === "Failed" || wf.phase === "Error"
+                              ? "bg-rose-100 text-rose-800"
+                              : "bg-gray-100 text-gray-800";
+
+                          return (
+                            <tr key={idx} className="hover:bg-gray-50 transition-colors">
+                              <td className="px-4 py-2.5">
+                                <span className="font-bold text-gray-900 block truncate max-w-xs font-mono text-[11px]" title={wf.name}>
+                                  {wf.name}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 font-medium text-gray-700">
+                                {wf.user}
+                              </td>
+                              <td className="px-4 py-2.5">
+                                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${statusBg}`}>
+                                  {wf.phase}
+                                </span>
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-gray-600">
+                                {wf.progress}
+                              </td>
+                              <td className="px-4 py-2.5 text-gray-600 font-medium">
+                                {formatUptime(wf.durationSeconds)}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-gray-700">
+                                {wf.cpuDurationSeconds > 0 ? `${wf.cpuDurationSeconds.toFixed(1)}s` : "-"}
+                              </td>
+                              <td className="px-4 py-2.5 font-mono text-gray-700">
+                                {wf.memoryDurationBytes > 0 ? `${formatBytes(wf.memoryDurationBytes)}·s` : "-"}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : null
+          }
+        >
+          {/* 24h and 30d Timeline Evolution Chart */}
+          <div className="h-64 w-full pt-1">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={workflowPoints} margin={{ top: 10, right: 30, left: 10, bottom: 10 }}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                <XAxis dataKey="time" tick={{ fontSize: 11 }} />
+                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} width={35} />
+                <Tooltip
+                  content={({ active, payload, label }) => {
+                    if (!active || !payload || !payload.length) return null;
+                    const activeEntries = payload.filter((p) => Number(p.value) > 0);
+                    const sortedEntries = activeEntries.slice().sort((a, b) => Number(b.value || 0) - Number(a.value || 0));
+                    const totalExecs = payload.reduce((sum, p) => sum + Number(p.value || 0), 0);
+                    return (
+                      <div className="bg-white p-3 border border-gray-200 rounded-lg shadow-lg text-xs space-y-1.5 max-w-xs">
+                        <div className="font-bold text-gray-800 border-b border-gray-100 pb-1 flex justify-between">
+                          <span>{label}</span>
+                          <span className="text-sky-700 font-bold">{totalExecs} Executions</span>
+                        </div>
+                        {sortedEntries.length > 0 ? (
+                          <div className="space-y-1 max-h-48 overflow-y-auto">
+                            {sortedEntries.map((p, idx) => (
+                              <div key={idx} className="flex justify-between items-center space-x-2">
+                                <span className="flex items-center">
+                                  <span className="w-2 h-2 rounded-full mr-1.5" style={{ backgroundColor: p.color }} />
+                                  <span className="font-medium text-gray-700">{p.name}</span>
+                                </span>
+                                <span className="font-mono font-bold text-gray-900">{Number(p.value)}</span>
+                              </div>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="text-gray-400">0 workflows executed</div>
+                        )}
+                      </div>
+                    );
+                  }}
+                />
+                <Legend wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />
+                {(workflowsActiveMetric === "all" || workflowsActiveMetric === "succeeded") && (
+                  <Bar dataKey="succeeded" name="Succeeded" stackId={workflowsActiveMetric === "all" ? "a" : undefined} fill="#10b981" />
+                )}
+                {(workflowsActiveMetric === "all" || workflowsActiveMetric === "running") && (
+                  <Bar dataKey="running" name="Running" stackId={workflowsActiveMetric === "all" ? "a" : undefined} fill="#0284c7" />
+                )}
+                {(workflowsActiveMetric === "all" || workflowsActiveMetric === "failed") && (
+                  <Bar dataKey="failed" name="Failed" stackId={workflowsActiveMetric === "all" ? "a" : undefined} fill="#ef4444" radius={[4, 4, 0, 0]} />
+                )}
+                {workflowsActiveMetric === "cpu" && (
+                  <Bar dataKey="cpuDurationSeconds" name="CPU Runtime (sec)" fill="#0284c7" radius={[4, 4, 0, 0]} />
+                )}
+                {workflowsActiveMetric === "mem" && (
+                  <Bar dataKey="memoryDurationBytes" name="RAM Runtime (bytes)" fill="#8b5cf6" radius={[4, 4, 0, 0]} />
+                )}
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
         </MetricChartCard>
       )}
 
@@ -1693,6 +1968,17 @@ export const OperationsView: React.FC = () => {
                 >
                   <ArrowDownTrayIcon className="h-4 w-4 mr-1 text-white" />
                   <span>Download .md</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadHtml}
+                  disabled={reportLoading || (!reportData?.html && !reportData?.markdown)}
+                  className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none transition-colors disabled:opacity-50"
+                  title="Download self-contained HTML report with embedded charts"
+                >
+                  <ArrowDownTrayIcon className="h-4 w-4 mr-1 text-white" />
+                  <span>Download .html</span>
                 </button>
               </div>
             </div>

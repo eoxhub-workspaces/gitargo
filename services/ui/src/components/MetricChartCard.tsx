@@ -118,12 +118,7 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center space-x-3 shrink-0 ml-2">
-          {summaryCount !== undefined && (
-            <span className="text-xs font-mono font-medium text-gray-600 bg-gray-50 px-2 py-1 rounded border border-gray-100 hidden sm:inline-block">
-              {summaryCount} {summaryLabel || ""}
-            </span>
-          )}
+        <div className="flex items-center space-x-2 shrink-0 ml-2">
           <button
             type="button"
             onClick={toggleCollapse}

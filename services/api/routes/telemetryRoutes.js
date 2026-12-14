@@ -16,6 +16,183 @@ const analyticsResponseCache = new Map();
 const operationsResponseCache = new Map();
 const ROUTE_CACHE_TTL_MS = 60000; // 60 seconds
 
+async function fetchWorkflowsData(customObjectsApi, namespace) {
+  const result = {
+    total: 0,
+    running: 0,
+    succeeded: 0,
+    failed: 0,
+    totalCpuDurationSeconds: 0,
+    totalMemoryDurationBytes: 0,
+    hourlyTrend: [],
+    dailyTrend: [],
+    items: []
+  };
+
+  if (!customObjectsApi || typeof customObjectsApi.listNamespacedCustomObject !== 'function') {
+    return result;
+  }
+
+  try {
+    let wfRes = null;
+    try {
+      wfRes = await customObjectsApi.listNamespacedCustomObject({
+        group: 'argoproj.io',
+        version: 'v1alpha1',
+        namespace: namespace,
+        plural: 'workflows'
+      });
+    } catch (e1) {
+      wfRes = await customObjectsApi.listNamespacedCustomObject('argoproj.io', 'v1alpha1', namespace, 'workflows');
+    }
+
+    const wfItems = wfRes?.items || wfRes?.body?.items || [];
+    let runningCount = 0;
+    let succCount = 0;
+    let failCount = 0;
+    let totalCpuSec = 0;
+    let totalMemByteSec = 0;
+
+    const parseDurationSec = (val) => {
+      if (!val) return 0;
+      if (typeof val === 'number') return val;
+      const s = String(val).toLowerCase();
+      if (s.endsWith('s')) return parseFloat(s);
+      if (s.endsWith('m')) return parseFloat(s) * 60;
+      if (s.endsWith('h')) return parseFloat(s) * 3600;
+      return parseFloat(s) || 0;
+    };
+
+    const parsedWfs = wfItems.map(wf => {
+      const phase = wf.status?.phase || 'Unknown';
+      if (phase === 'Running') runningCount++;
+      else if (phase === 'Succeeded') succCount++;
+      else if (phase === 'Failed' || phase === 'Error') failCount++;
+
+      const startedAt = wf.status?.startedAt || wf.metadata?.creationTimestamp;
+      const finishedAt = wf.status?.finishedAt;
+      let durationSeconds = 0;
+      if (startedAt) {
+        const startMs = new Date(startedAt).getTime();
+        const endMs = finishedAt ? new Date(finishedAt).getTime() : Date.now();
+        durationSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
+      }
+
+      const cpuSec = parseDurationSec(wf.status?.resourcesDuration?.cpu);
+      const memByteSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+      totalCpuSec += cpuSec;
+      totalMemByteSec += memByteSec;
+
+      return {
+        name: wf.metadata?.name || '',
+        user: wf.metadata?.labels?.['workflows.argoproj.io/creator-preferred-username'] || wf.metadata?.labels?.['workflows.argoproj.io/creator'] || 'system',
+        phase: phase,
+        progress: wf.status?.progress || '1/1',
+        startedAt: startedAt,
+        finishedAt: finishedAt,
+        durationSeconds: durationSeconds,
+        cpuDurationSeconds: cpuSec,
+        memoryDurationBytes: memByteSec
+      };
+    });
+
+    parsedWfs.sort((a, b) => new Date(b.startedAt || 0).getTime() - new Date(a.startedAt || 0).getTime());
+
+    // Build 24-hour hourly timeline
+    const now = Date.now();
+    const hourlyTrend = [];
+    for (let i = 24; i >= 0; i--) {
+      const ts = now - i * 3600 * 1000;
+      const d = new Date(ts);
+      const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      hourlyTrend.push({
+        time: timeStr,
+        timestamp: ts,
+        total: 0,
+        succeeded: 0,
+        running: 0,
+        failed: 0,
+        cpuDurationSeconds: 0,
+        memoryDurationBytes: 0
+      });
+    }
+
+    // Build 30-day daily timeline
+    const dailyTrend = [];
+    const ONE_DAY_MS = 24 * 3600 * 1000;
+    for (let offset = 29; offset >= 0; offset--) {
+      const targetDate = new Date(now - offset * ONE_DAY_MS);
+      const dayLabel = `${String(targetDate.getUTCDate()).padStart(2, '0')}.${String(targetDate.getUTCMonth() + 1).padStart(2, '0')}`;
+      dailyTrend.push({
+        time: dayLabel,
+        date: targetDate.toISOString().slice(0, 10),
+        timestamp: targetDate.getTime(),
+        total: 0,
+        succeeded: 0,
+        running: 0,
+        failed: 0,
+        cpuDurationSeconds: 0,
+        memoryDurationBytes: 0
+      });
+    }
+
+    // Bin workflows into hourly and daily buckets
+    for (const wf of parsedWfs) {
+      const wfTime = new Date(wf.startedAt || 0).getTime();
+      if (!wfTime || isNaN(wfTime)) continue;
+
+      // 24h bucket
+      if (now - wfTime <= 24 * 3600 * 1000 && wfTime <= now + 3600 * 1000) {
+        let bestHPoint = null;
+        let minDiff = Infinity;
+        for (const hp of hourlyTrend) {
+          const diff = Math.abs(hp.timestamp - wfTime);
+          if (diff < minDiff) {
+            minDiff = diff;
+            bestHPoint = hp;
+          }
+        }
+        if (bestHPoint && minDiff <= 3600 * 1000) {
+          bestHPoint.total++;
+          if (wf.phase === 'Succeeded') bestHPoint.succeeded++;
+          else if (wf.phase === 'Running') bestHPoint.running++;
+          else if (wf.phase === 'Failed' || wf.phase === 'Error') bestHPoint.failed++;
+          bestHPoint.cpuDurationSeconds += wf.cpuDurationSeconds;
+          bestHPoint.memoryDurationBytes += wf.memoryDurationBytes;
+        }
+      }
+
+      // 30d bucket
+      if (now - wfTime <= 30 * ONE_DAY_MS) {
+        const wfDateStr = new Date(wfTime).toISOString().slice(0, 10);
+        const dayPoint = dailyTrend.find(dp => dp.date === wfDateStr);
+        if (dayPoint) {
+          dayPoint.total++;
+          if (wf.phase === 'Succeeded') dayPoint.succeeded++;
+          else if (wf.phase === 'Running') dayPoint.running++;
+          else if (wf.phase === 'Failed' || wf.phase === 'Error') dayPoint.failed++;
+          dayPoint.cpuDurationSeconds += wf.cpuDurationSeconds;
+          dayPoint.memoryDurationBytes += wf.memoryDurationBytes;
+        }
+      }
+    }
+
+    result.total = parsedWfs.length;
+    result.running = runningCount;
+    result.succeeded = succCount;
+    result.failed = failCount;
+    result.totalCpuDurationSeconds = totalCpuSec;
+    result.totalMemoryDurationBytes = totalMemByteSec;
+    result.hourlyTrend = hourlyTrend;
+    result.dailyTrend = dailyTrend;
+    result.items = parsedWfs.slice(0, 25);
+  } catch (err) {
+    // Gracefully handle missing CRDs
+  }
+
+  return result;
+}
+
 function createTelemetryRouter(ctx = {}) {
   const router = express.Router();
   const { coreV1Api, customObjectsApi } = ctx;
@@ -91,13 +268,17 @@ function createTelemetryRouter(ctx = {}) {
       }
 
       // Compute aggregated summary for easy dashboard cards
+      const totalLogErrorsSum = records.reduce((acc, r) => acc + (r.error_count || 0), 0) ||
+        (trends.hourlyLogErrors?.points || []).reduce((acc, p) => acc + (p.totalErrors || 0), 0) ||
+        activeFailing.length;
+
       const summary = {
         totalPods: records.length,
         runningPods: records.filter(r => r.status === 'Running').length,
         failingPods: activeFailing.length,
         crashLoopingPods: crashLooping.length,
         totalRestarts: records.reduce((acc, r) => acc + (r.restart_count || 0), 0),
-        totalErrors: activeFailing.length,
+        totalErrors: totalLogErrorsSum,
         vulnerabilities: {
           critical: records.reduce((acc, r) => acc + (r.vulnerabilities_critical || 0), 0),
           high: records.reduce((acc, r) => acc + (r.vulnerabilities_high || 0), 0),
@@ -108,12 +289,15 @@ function createTelemetryRouter(ctx = {}) {
         memoryUsageBytes: records.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0)
       };
 
+      const workflows = await fetchWorkflowsData(customObjectsApi, namespace);
+
       const responseData = {
         summary,
         items: records,
         certificates,
         resourceSpikes,
         trends,
+        workflows,
         coldStorage: {
           enabled: Boolean(s3Client && bucket),
           bucket: bucket || null
@@ -278,16 +462,63 @@ function createTelemetryRouter(ctx = {}) {
         byAppType
       };
 
+      const deployedServices = {
+        stac: false,
+        titiler: false,
+        tipg: false,
+        matomo: false,
+        fileBrowser: false,
+        eoapi: false
+      };
+
+      if (coreV1Api && typeof coreV1Api.listNamespacedPod === 'function') {
+        try {
+          let podsRes = null;
+          try {
+            podsRes = await coreV1Api.listNamespacedPod({ namespace });
+          } catch (e1) {
+            podsRes = await coreV1Api.listNamespacedPod(namespace);
+          }
+          const podList = podsRes?.items || podsRes?.body?.items || [];
+          for (const pod of podList) {
+            const podName = pod.metadata?.name || '';
+            const labels = pod.metadata?.labels || {};
+            const app = (labels['app.kubernetes.io/name'] || labels.app || podName).toLowerCase();
+            const phase = pod.status?.phase;
+            if (phase === 'Running' || phase === 'Pending') {
+              if (app.includes('stac') || podName.includes('stac')) deployedServices.stac = true;
+              if (app.includes('titiler') || podName.includes('titiler')) deployedServices.titiler = true;
+              if (app.includes('tipg') || podName.includes('tipg')) deployedServices.tipg = true;
+              if (app.includes('matomo') || podName.includes('matomo')) deployedServices.matomo = true;
+              if (app.includes('workspace-ui') || podName.includes('workspace-ui')) deployedServices.fileBrowser = true;
+            }
+          }
+          deployedServices.eoapi = deployedServices.stac || deployedServices.titiler || deployedServices.tipg;
+        } catch (e) {
+          // ignore k8s pod list error
+        }
+      }
+
       const reportResult = await generateAnalyticsQuarterlyReport({
         namespace,
         quarter,
         summary,
         items: records,
-        trends
+        trends,
+        deployedServices
       });
 
+      const safeQuarter = (reportResult.metadata?.quarter || 'quarter').replace(/\s+/g, '-').toLowerCase();
+
+      if (format === 'html') {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (download) {
+          res.setHeader('Content-Disposition', `attachment; filename="analytics-report-${safeQuarter}.html"`);
+        }
+        return res.send(reportResult.html);
+      }
+
       if (download || format === 'markdown') {
-        const safeQuarter = (reportResult.metadata?.quarter || 'quarter').replace(/\s+/g, '-').toLowerCase();
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
         if (download) {
           res.setHeader('Content-Disposition', `attachment; filename="analytics-report-${safeQuarter}.md"`);
@@ -379,7 +610,7 @@ function createTelemetryRouter(ctx = {}) {
         failingPods: activeFailing.length,
         crashLoopingPods: crashLooping.length,
         totalRestarts: records.reduce((acc, r) => acc + (r.restart_count || 0), 0),
-        totalErrors: activeFailing.length,
+        totalErrors: records.reduce((acc, r) => acc + (r.error_count || 0), 0) || activeFailing.length,
         vulnerabilities: {
           critical: records.reduce((acc, r) => acc + (r.vulnerabilities_critical || 0), 0),
           high: records.reduce((acc, r) => acc + (r.vulnerabilities_high || 0), 0),
@@ -390,6 +621,8 @@ function createTelemetryRouter(ctx = {}) {
         memoryUsageBytes: records.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0)
       };
 
+      const workflows = await fetchWorkflowsData(customObjectsApi, namespace);
+
       const reportResult = await generateQuarterlyReport({
         namespace,
         quarter,
@@ -397,11 +630,21 @@ function createTelemetryRouter(ctx = {}) {
         items: records,
         certificates,
         resourceSpikes: [],
-        trends
+        trends,
+        workflows
       });
 
+      const safeQuarter = (reportResult.metadata?.quarter || 'quarter').replace(/\s+/g, '-').toLowerCase();
+
+      if (format === 'html') {
+        res.setHeader('Content-Type', 'text/html; charset=utf-8');
+        if (download) {
+          res.setHeader('Content-Disposition', `attachment; filename="operations-report-${safeQuarter}.html"`);
+        }
+        return res.send(reportResult.html);
+      }
+
       if (download || format === 'markdown') {
-        const safeQuarter = (reportResult.metadata?.quarter || 'quarter').replace(/\s+/g, '-').toLowerCase();
         res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
         if (download) {
           res.setHeader('Content-Disposition', `attachment; filename="operations-report-${safeQuarter}.md"`);

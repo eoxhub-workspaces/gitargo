@@ -65,14 +65,21 @@ test('GET /operations/report returns quarterly markdown and metadata', async () 
     assert.ok(data.markdown);
     assert.ok(data.metadata);
     assert.strictEqual(data.metadata.quarter, 'Q4-2026');
-    assert.ok(data.markdown.includes('GitArgo Workspace Operations & Reliability Report'));
+    assert.ok(data.markdown.includes('Workspace Operations & Reliability Report'));
 
     // 2. Test Markdown raw download format
     const mdRes = await fetch(`http://127.0.0.1:${port}/telemetry/operations/report?format=markdown&download=true`);
     assert.strictEqual(mdRes.status, 200);
     assert.ok(mdRes.headers.get('content-type').includes('text/markdown'));
     const mdText = await mdRes.text();
-    assert.ok(mdText.includes('# GitArgo Workspace Operations & Reliability Report'));
+    assert.ok(mdText.includes('# Workspace Operations & Reliability Report'));
+
+    // 2b. Test HTML download format
+    const htmlRes = await fetch(`http://127.0.0.1:${port}/telemetry/operations/report?format=html&download=true`);
+    assert.strictEqual(htmlRes.status, 200);
+    assert.ok(htmlRes.headers.get('content-type').includes('text/html'));
+    const htmlText = await htmlRes.text();
+    assert.ok(htmlText.includes('Workspace Operations & Reliability Report'));
   } finally {
     server.close();
   }
@@ -94,7 +101,7 @@ test('GET /analytics/report returns analytics quarterly markdown report', async 
     assert.ok(data.markdown);
     assert.ok(data.metadata);
     assert.strictEqual(data.metadata.quarter, 'Q4-2026');
-    assert.ok(data.markdown.includes('GitArgo Workspace Analytics & Service Access Report'));
+    assert.ok(data.markdown.includes('Workspace Analytics & Service Access Report'));
   } finally {
     server.close();
   }

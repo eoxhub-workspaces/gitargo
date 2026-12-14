@@ -230,6 +230,46 @@ export interface OperationsTelemetryResponse {
       }>;
     };
   };
+  workflows?: {
+    total: number;
+    running: number;
+    succeeded: number;
+    failed: number;
+    totalCpuDurationSeconds: number;
+    totalMemoryDurationBytes: number;
+    hourlyTrend?: Array<{
+      time: string;
+      timestamp: number;
+      total: number;
+      succeeded: number;
+      running: number;
+      failed: number;
+      cpuDurationSeconds: number;
+      memoryDurationBytes: number;
+    }>;
+    dailyTrend?: Array<{
+      time: string;
+      date: string;
+      timestamp: number;
+      total: number;
+      succeeded: number;
+      running: number;
+      failed: number;
+      cpuDurationSeconds: number;
+      memoryDurationBytes: number;
+    }>;
+    items: Array<{
+      name: string;
+      user: string;
+      phase: string;
+      progress: string;
+      startedAt?: string;
+      finishedAt?: string;
+      durationSeconds: number;
+      cpuDurationSeconds: number;
+      memoryDurationBytes: number;
+    }>;
+  };
   coldStorage?: {
     enabled: boolean;
     bucket: string | null;
@@ -239,6 +279,7 @@ export interface OperationsTelemetryResponse {
 
 export interface OperationsReportResponse {
   markdown: string;
+  html?: string;
   metadata: {
     quarter: string;
     generatedAt: string;

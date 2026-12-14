@@ -111,7 +111,7 @@ export const AnalyticsView: React.FC = () => {
   const [fileBrowserCollapsed, setFileBrowserCollapsed] = useState(false);
   const [matomoCollapsed, setMatomoCollapsed] = useState(false);
 
-  // Time Range States (24h vs 30d) - strictly decoupled per chart
+  // Time Range States (24h vs 30d) - strictly decoupled per service card
   const [stacTimeRange, setStacTimeRange] = useState<"24h" | "30d">("24h");
   const [titilerTimeRange, setTitilerTimeRange] = useState<"24h" | "30d">("24h");
   const [tipgTimeRange, setTipgTimeRange] = useState<"24h" | "30d">("24h");
@@ -147,6 +147,7 @@ export const AnalyticsView: React.FC = () => {
   const handleStacRangeChange = (newRange: "24h" | "30d") => setStacTimeRange(newRange);
   const handleTitilerRangeChange = (newRange: "24h" | "30d") => setTitilerTimeRange(newRange);
   const handleTipgRangeChange = (newRange: "24h" | "30d") => setTipgTimeRange(newRange);
+  const handleFileBrowserRangeChange = (newRange: "24h" | "30d") => setFileBrowserTimeRange(newRange);
 
   const handleConfirmClearHistoric = async () => {
     setClearingHistoric(true);
@@ -206,7 +207,23 @@ export const AnalyticsView: React.FC = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    const filename = `gitargo-analytics-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.md`;
+    const filename = `analytics-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.md`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast.success(`Downloaded ${filename}`);
+  };
+
+  const handleDownloadHtml = () => {
+    if (!reportData?.html && !reportData?.markdown) return;
+    const content = reportData.html || reportData.markdown;
+    const blob = new Blob([content], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    const filename = `analytics-report-${selectedQuarter.replace(/\s+/g, "-").toLowerCase()}.html`;
     a.download = filename;
     document.body.appendChild(a);
     a.click();
@@ -264,6 +281,8 @@ export const AnalyticsView: React.FC = () => {
   const isStacDeployed = data?.deployedServices?.stac ?? false;
   const isTitilerDeployed = data?.deployedServices?.titiler ?? false;
   const isTipgDeployed = data?.deployedServices?.tipg ?? false;
+  const isMatomoDeployed = data?.deployedServices?.matomo ?? false;
+  const isFileBrowserDeployed = data?.deployedServices?.fileBrowser ?? false;
   const isEoapiDeployed = data?.deployedServices?.eoapi ?? (isStacDeployed || isTitilerDeployed || isTipgDeployed);
 
   // --- STAC (eoapi-stac) Analytics ---
@@ -313,9 +332,34 @@ export const AnalyticsView: React.FC = () => {
   };
 
   const stacTimeseries = stacAnalytics?.timeseries || [];
-  const stacTopCollections = stacAnalytics?.topCollections && stacAnalytics.topCollections.length > 0
+  const stac24hTopCollections = stacAnalytics?.topCollections && stacAnalytics.topCollections.length > 0
     ? stacAnalytics.topCollections
     : topStacCollections.map((c) => ({ collection: c.collection, requests: c.count }));
+
+  const stac30dCollectionsMap: Record<string, number> = {};
+  for (const d of dailyHistory) {
+    if (d.stac?.collections) {
+      for (const [col, c] of Object.entries(d.stac.collections)) {
+        stac30dCollectionsMap[col] = (stac30dCollectionsMap[col] || 0) + Number(c || 0);
+      }
+    }
+  }
+  if (data?.trends?.topCollections) {
+    for (const c of data.trends.topCollections) {
+      stac30dCollectionsMap[c.collection] = Math.max(stac30dCollectionsMap[c.collection] || 0, c.count || c.requests || 0);
+    }
+  }
+  for (const c of stac24hTopCollections) {
+    stac30dCollectionsMap[c.collection] = (stac30dCollectionsMap[c.collection] || 0) + (c.requests || 0);
+  }
+  const stac30dTopCollections = Object.entries(stac30dCollectionsMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([collection, requests]) => ({ collection, requests }));
+
+  const stacTopCollections = stacTimeRange === "30d"
+    ? (stac30dTopCollections.length > 0 ? stac30dTopCollections : stac24hTopCollections)
+    : stac24hTopCollections;
 
   const stacTopClients = stacAnalytics?.topClients || [];
   const stacHttpMethods = stacAnalytics?.httpMethods && stacAnalytics.httpMethods.length > 0
@@ -379,12 +423,32 @@ export const AnalyticsView: React.FC = () => {
     titilerRenders += count;
   }
 
-  const activeTitilerLayers = (titilerAnalytics?.topLayers && titilerAnalytics.topLayers.length > 0)
+  const titiler24hTopLayers = (titilerAnalytics?.topLayers && titilerAnalytics.topLayers.length > 0)
     ? titilerAnalytics.topLayers
     : Object.entries(titilerLayerCounts)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 10)
         .map(([layer, count]) => ({ layer, count }));
+
+  const titiler30dLayersMap: Record<string, number> = {};
+  for (const d of dailyHistory) {
+    if (d.titiler?.layers) {
+      for (const [l, c] of Object.entries(d.titiler.layers)) {
+        titiler30dLayersMap[l] = (titiler30dLayersMap[l] || 0) + Number(c || 0);
+      }
+    }
+  }
+  for (const l of titiler24hTopLayers) {
+    titiler30dLayersMap[l.layer] = (titiler30dLayersMap[l.layer] || 0) + (l.count || 0);
+  }
+  const titiler30dTopLayers = Object.entries(titiler30dLayersMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([layer, count]) => ({ layer, count }));
+
+  const activeTitilerLayers = titilerTimeRange === "30d"
+    ? (titiler30dTopLayers.length > 0 ? titiler30dTopLayers : titiler24hTopLayers)
+    : titiler24hTopLayers;
   const topTitilerLayers = activeTitilerLayers;
 
   const titilerOverview = titilerAnalytics?.overview || {
@@ -414,12 +478,32 @@ export const AnalyticsView: React.FC = () => {
     tipgFeatureQueries += count;
   }
 
-  const activeTipgColls = (tipgAnalytics?.topCollections && tipgAnalytics.topCollections.length > 0)
+  const tipg24hTopColls = (tipgAnalytics?.topCollections && tipgAnalytics.topCollections.length > 0)
     ? tipgAnalytics.topCollections
     : Object.entries(tipgCollectionCounts)
         .sort((a, b) => b[1] - a[1])
         .slice(0, 10)
         .map(([collection, count]) => ({ collection, count }));
+
+  const tipg30dCollsMap: Record<string, number> = {};
+  for (const d of dailyHistory) {
+    if (d.tipg?.collections) {
+      for (const [col, c] of Object.entries(d.tipg.collections)) {
+        tipg30dCollsMap[col] = (tipg30dCollsMap[col] || 0) + Number(c || 0);
+      }
+    }
+  }
+  for (const c of tipg24hTopColls) {
+    tipg30dCollsMap[c.collection] = (tipg30dCollsMap[c.collection] || 0) + (c.count || 0);
+  }
+  const tipg30dTopColls = Object.entries(tipg30dCollsMap)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 10)
+    .map(([collection, count]) => ({ collection, count }));
+
+  const activeTipgColls = tipgTimeRange === "30d"
+    ? (tipg30dTopColls.length > 0 ? tipg30dTopColls : tipg24hTopColls)
+    : tipg24hTopColls;
   const topTipgCollections = activeTipgColls;
 
   const tipgOverview = tipgAnalytics?.overview || {
@@ -452,10 +536,21 @@ export const AnalyticsView: React.FC = () => {
     allFilesMap[key] = Math.max(allFilesMap[key] || 0, item.request_count || 0);
   }
 
-  const topPresignedFiles = Object.entries(allFilesMap)
+  const fileBrowser24hFilesMap: Record<string, number> = {};
+  for (const item of fileBrowserItems) {
+    const key = item.event_name || item.endpoint.replace(/^\//, "");
+    fileBrowser24hFilesMap[key] = (fileBrowser24hFilesMap[key] || 0) + (item.request_count || 0);
+  }
+  const fileBrowser24hTopFiles = Object.entries(fileBrowser24hFilesMap)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([key, count]) => ({ key, count }));
+
+  const fileBrowser30dTopFiles = (data?.trends?.fileBrowser?.topFiles || []).slice(0, 10);
+
+  const topPresignedFiles = fileBrowserTimeRange === "30d"
+    ? fileBrowser30dTopFiles
+    : fileBrowser24hTopFiles;
 
   const uniqueFiles = Object.keys(allFilesMap).length;
   const topPresignedFile = topPresignedFiles[0]?.key || "None";
@@ -463,6 +558,9 @@ export const AnalyticsView: React.FC = () => {
     data?.trends?.fileBrowser?.totalPresigned && data.trends.fileBrowser.totalPresigned > totalPresignedToday
       ? data.trends.fileBrowser.totalPresigned
       : Object.values(allFilesMap).reduce((a, b) => a + b, 0) || totalPresignedToday;
+
+  const displayDownloads = fileBrowserTimeRange === "30d" ? (totalPresignedAll || totalPresignedToday) : totalPresignedToday;
+  const displayUniqueFiles = fileBrowserTimeRange === "30d" ? uniqueFiles : fileBrowser24hTopFiles.length;
 
   // --- Matomo SPA Analytics ---
   const matomoItems = items.filter((i) => i.app_type === "matomo-spa");
@@ -491,44 +589,50 @@ export const AnalyticsView: React.FC = () => {
     .filter((i) => i.event_category === "custom_event")
     .reduce((acc, i) => acc + (i.request_count || 0), 0);
 
-  const displayVisits = Math.max(total30dVisits, liveVisits);
-  const displayPageviews = Math.max(total30dPageviews, livePageviews);
-  const displayUniqueVisitors = Math.max(total30dUniqueVisitors, liveUniqVisitors);
-  const displayEvents = Math.max(total30dEvents, liveEvents);
+  const displayVisits = matomoTimeRange === "30d" ? (total30dVisits || liveVisits) : liveVisits;
+  const displayPageviews = matomoTimeRange === "30d" ? (total30dPageviews || livePageviews) : livePageviews;
+  const displayUniqueVisitors = matomoTimeRange === "30d" ? (total30dUniqueVisitors || liveUniqVisitors) : liveUniqVisitors;
+  const displayEvents = matomoTimeRange === "30d" ? (total30dEvents || liveEvents) : liveEvents;
 
-  const isMatomoActive =
-    matomoItems.some((i) => (i.request_count || 0) > 0) ||
-    displayVisits > 0 ||
-    displayPageviews > 0 ||
-    displayEvents > 0;
+  const isMatomoConfigured =
+    isMatomoDeployed ||
+    total30dVisits > 0 ||
+    total30dPageviews > 0 ||
+    total30dEvents > 0 ||
+    matomoPoints.length > 0 ||
+    matomoItems.length > 0;
 
-  // Merge live pageviews and 30d top pages
-  const allPagesMap: Record<string, number> = {};
-  for (const p of matomoTopPages) {
-    allPagesMap[p.url] = p.hits;
-  }
+  const isMatomoActive = isMatomoConfigured;
+
+  // Separate 24h vs 30d top visited pages
+  const livePagesMap: Record<string, number> = {};
   for (const i of matomoItems.filter((i) => i.event_category === "pageview")) {
     const url = i.event_name || i.endpoint || "/";
-    allPagesMap[url] = Math.max(allPagesMap[url] || 0, i.request_count || 0);
+    livePagesMap[url] = (livePagesMap[url] || 0) + (i.request_count || 0);
   }
-  const topVisitedPages = Object.entries(allPagesMap)
+  const liveTopVisitedPages = Object.entries(livePagesMap)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([url, hits]) => ({ url, hits }));
 
-  // Merge live events and 30d top events
-  const allEventsMap: Record<string, number> = {};
-  for (const e of matomoTopEvents) {
-    allEventsMap[e.category] = e.count;
-  }
+  const topVisitedPages = matomoTimeRange === "30d"
+    ? matomoTopPages
+    : liveTopVisitedPages;
+
+  // Separate 24h vs 30d top custom events
+  const liveEventsMap: Record<string, number> = {};
   for (const i of matomoItems.filter((i) => i.event_category === "custom_event")) {
     const cat = i.event_name || "event";
-    allEventsMap[cat] = Math.max(allEventsMap[cat] || 0, i.request_count || 0);
+    liveEventsMap[cat] = (liveEventsMap[cat] || 0) + (i.request_count || 0);
   }
-  const topCustomEvents = Object.entries(allEventsMap)
+  const liveTopEvents = Object.entries(liveEventsMap)
     .sort((a, b) => b[1] - a[1])
     .slice(0, 10)
     .map(([category, count]) => ({ category, count }));
+
+  const topCustomEvents = matomoTimeRange === "30d"
+    ? matomoTopEvents
+    : liveTopEvents;
 
   // Aggregated traffic by app type for Pie Chart
   const appShareData = Object.entries(summary.byAppType)
@@ -772,11 +876,6 @@ export const AnalyticsView: React.FC = () => {
                   </div>
                   <div className="flex items-center space-x-2">
                     {isStacActive && (
-                      <span className="text-xs font-mono text-gray-500">
-                        {stacOverview.totalRequests.toLocaleString()} requests
-                      </span>
-                    )}
-                    {isStacActive && (
                       <button
                         type="button"
                         onClick={() => setStacCollapsed(!stacCollapsed)}
@@ -817,7 +916,9 @@ export const AnalyticsView: React.FC = () => {
                           title="Display Requests on chart"
                         >
                           <span className={stacActiveMetric === "requests" ? "text-gray-700 font-semibold" : "text-gray-500"}>Requests:</span>
-                          <span className="font-bold text-[#004170]">{stacOverview.totalRequests.toLocaleString()}</span>
+                          <span className="font-bold text-[#004170]">
+                            {(stacTimeRange === "30d" ? stac30dTotal : stacOverview.totalRequests).toLocaleString()}
+                          </span>
                         </button>
 
                         <button
@@ -831,7 +932,9 @@ export const AnalyticsView: React.FC = () => {
                           title="Display Avg Rate on chart"
                         >
                           <span className={stacActiveMetric === "rate" ? "text-gray-700 font-semibold" : "text-gray-500"}>Avg Rate:</span>
-                          <span className="font-bold text-cyan-700">{stacOverview.avgReqPerMin.toFixed(2)}/min</span>
+                          <span className="font-bold text-cyan-700">
+                            {(stacTimeRange === "30d" ? stac30dTotal / 43200 : stacOverview.avgReqPerMin).toFixed(2)}/min
+                          </span>
                         </button>
 
                         <button
@@ -845,7 +948,7 @@ export const AnalyticsView: React.FC = () => {
                           title="Display Unique Clients on chart"
                         >
                           <span className={stacActiveMetric === "clients" ? "text-gray-700 font-semibold" : "text-gray-500"}>Unique Clients:</span>
-                          <span className="font-bold text-indigo-700">{stacOverview.uniqueClients}</span>
+                          <span className="font-bold text-indigo-700">{stacTopClients.length || stacOverview.uniqueClients}</span>
                         </button>
 
                         <button
@@ -859,7 +962,9 @@ export const AnalyticsView: React.FC = () => {
                           title="Display /search queries on chart"
                         >
                           <span className={stacActiveMetric === "searches" ? "text-gray-700 font-semibold" : "text-gray-500"}>/search:</span>
-                          <span className="font-bold text-purple-700">{stacOverview.searchRequests.toLocaleString()}</span>
+                          <span className="font-bold text-purple-700">
+                            {(stacTimeRange === "30d" ? stacDailyTrendData.reduce((acc, d) => acc + (d.search || 0), 0) : stacOverview.searchRequests).toLocaleString()}
+                          </span>
                         </button>
                       </div>
 
@@ -963,48 +1068,74 @@ export const AnalyticsView: React.FC = () => {
                     </div>
 
                 {/* 3. WHO AND WHAT: Top Collections, Top Clients, and Top Requested Paths */}
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                  {/* Top Collections */}
-                  <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
-                    <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Collections</h4>
-                      <span className="text-[11px] text-gray-400">{stacTopCollections.length} active</span>
-                    </div>
-                    <div className="overflow-x-auto max-h-56 overflow-y-auto">
-                      {stacTopCollections.length > 0 ? (
-                        <table className="min-w-full text-xs">
-                          <tbody className="divide-y divide-gray-100">
-                            {stacTopCollections.map((c, idx) => {
-                              const maxReq = stacTopCollections[0]?.requests || 1;
-                              const pct = Math.round((c.requests / maxReq) * 100);
-                              return (
-                                <tr key={idx} className="hover:bg-gray-50">
-                                  <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
-                                    {c.collection}
-                                  </td>
-                                  <td className="py-1.5 pl-2 text-right">
-                                    <div className="flex items-center justify-end space-x-2">
-                                      <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
-                                        <div className="bg-[#004170] h-1.5 rounded-full" style={{ width: `${pct}%` }} />
-                                      </div>
-                                      <span className="font-bold text-gray-700 min-w-[28px]">{c.requests.toLocaleString()}</span>
-                                    </div>
-                                  </td>
-                                </tr>
-                              );
-                            })}
-                          </tbody>
-                        </table>
-                      ) : (
-                        <p className="text-xs text-gray-400 py-6 text-center">No collection accesses in this period</p>
-                      )}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between px-1">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-xs font-bold text-gray-700 uppercase tracking-wider">Top Access Breakdown</span>
+                      <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold ${
+                        stacTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                      }`}>
+                        {stacTimeRange === "30d" ? "30d" : "24h"}
+                      </span>
                     </div>
                   </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                    {/* Top Collections */}
+                    <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
+                      <div className="flex justify-between items-center border-b border-gray-100 pb-2">
+                        <div className="flex items-center space-x-1.5">
+                          <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Collections</h4>
+                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                            stacTimeRange === "30d" ? "bg-purple-50 text-purple-700" : "bg-blue-50 text-blue-700"
+                          }`}>
+                            {stacTimeRange === "30d" ? "30d" : "24h"}
+                          </span>
+                        </div>
+                        <span className="text-[11px] text-gray-400">{stacTopCollections.length} active</span>
+                      </div>
+                      <div className="overflow-x-auto max-h-56 overflow-y-auto">
+                        {stacTopCollections.length > 0 ? (
+                          <table className="min-w-full text-xs">
+                            <tbody className="divide-y divide-gray-100">
+                              {stacTopCollections.map((c, idx) => {
+                                const maxReq = stacTopCollections[0]?.requests || 1;
+                                const pct = Math.round((c.requests / maxReq) * 100);
+                                return (
+                                  <tr key={idx} className="hover:bg-gray-50">
+                                    <td className="py-1.5 pr-2 font-mono text-gray-800 truncate max-w-[130px]" title={c.collection}>
+                                      {c.collection}
+                                    </td>
+                                    <td className="py-1.5 pl-2 text-right">
+                                      <div className="flex items-center justify-end space-x-2">
+                                        <div className="w-16 bg-gray-100 rounded-full h-1.5 overflow-hidden hidden sm:block">
+                                          <div className="bg-[#004170] h-1.5 rounded-full" style={{ width: `${pct}%` }} />
+                                        </div>
+                                        <span className="font-bold text-gray-700 min-w-[28px]">{c.requests.toLocaleString()}</span>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        ) : (
+                          <p className="text-xs text-gray-400 py-6 text-center">No collection accesses in this period</p>
+                        )}
+                      </div>
+                    </div>
 
                   {/* Top Clients */}
                   <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
                     <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Clients</h4>
+                      <div className="flex items-center space-x-1.5">
+                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Clients</h4>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          stacTimeRange === "30d" ? "bg-purple-50 text-purple-700" : "bg-blue-50 text-blue-700"
+                        }`}>
+                          {stacTimeRange === "30d" ? "30d" : "24h"}
+                        </span>
+                      </div>
                       <span className="text-[11px] text-gray-400">{stacTopClients.length} IPs</span>
                     </div>
                     <div className="overflow-x-auto max-h-56 overflow-y-auto">
@@ -1041,7 +1172,14 @@ export const AnalyticsView: React.FC = () => {
                   {/* Top Requested Paths */}
                   <div className="bg-white p-4 rounded-lg border border-gray-200 shadow-sm space-y-3">
                     <div className="flex justify-between items-center border-b border-gray-100 pb-2">
-                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Requested Paths</h4>
+                      <div className="flex items-center space-x-1.5">
+                        <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Requested Paths</h4>
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                          stacTimeRange === "30d" ? "bg-purple-50 text-purple-700" : "bg-blue-50 text-blue-700"
+                        }`}>
+                          {stacTimeRange === "30d" ? "30d" : "24h"}
+                        </span>
+                      </div>
                       <span className="text-[11px] text-gray-400">Endpoints</span>
                     </div>
                     <div className="overflow-x-auto max-h-56 overflow-y-auto">
@@ -1066,6 +1204,7 @@ export const AnalyticsView: React.FC = () => {
                       )}
                     </div>
                   </div>
+                </div>
                 </div>
 
                 {/* 4. Clickable Mutations Card for Cold Storage Trend */}
@@ -1140,7 +1279,14 @@ export const AnalyticsView: React.FC = () => {
               bottomContent={
                 <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
                   <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
-                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Rendered Layers</h4>
+                    <div className="flex items-center space-x-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Rendered Layers</h4>
+                      <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        titilerTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                      }`}>
+                        {titilerTimeRange === "30d" ? "30d" : "24h"}
+                      </span>
+                    </div>
                     <span className="text-[11px] text-gray-400">{activeTitilerLayers.length} layers</span>
                   </div>
                   <div className="overflow-x-auto max-h-48 overflow-y-auto">
@@ -1273,7 +1419,14 @@ export const AnalyticsView: React.FC = () => {
               bottomContent={
                 <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
                   <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
-                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Vector Collections</h4>
+                    <div className="flex items-center space-x-2">
+                      <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Vector Collections</h4>
+                      <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                        tipgTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                      }`}>
+                        {tipgTimeRange === "30d" ? "30d" : "24h"}
+                      </span>
+                    </div>
                     <span className="text-[11px] text-gray-400">{activeTipgColls.length} collections</span>
                   </div>
                   <div className="overflow-x-auto max-h-48 overflow-y-auto">
@@ -1403,20 +1556,27 @@ export const AnalyticsView: React.FC = () => {
           timeRange={fileBrowserTimeRange}
           onTimeRangeChange={setFileBrowserTimeRange}
           metrics={[
-            { id: "downloads", label: "Downloads", value: totalPresignedAll.toLocaleString(), color: "#ea580c" },
-            { id: "files", label: "Unique Files", value: uniqueFiles.toLocaleString(), color: "#6366f1" }
+            { id: "downloads", label: "Downloads", value: displayDownloads.toLocaleString(), color: "#ea580c" },
+            { id: "files", label: "Unique Files", value: displayUniqueFiles.toLocaleString(), color: "#6366f1" }
           ]}
           activeMetric={fileBrowserActiveMetric}
           onSelectMetric={(m) => setFileBrowserActiveMetric(m as any)}
           borderClassName="border-orange-200"
           bottomContent={
-            topPresignedFiles.length > 0 && (
-              <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
-                <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+            <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2 pt-1">
+              <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
+                <div className="flex items-center space-x-2">
                   <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Most Accessed Public Files</h4>
-                  <span className="text-[11px] text-gray-400 font-mono">{topPresignedFiles.length} files</span>
+                  <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                    fileBrowserTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                  }`}>
+                    {fileBrowserTimeRange === "30d" ? "30d" : "24h"}
+                  </span>
                 </div>
-                <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                <span className="text-[11px] text-gray-400 font-mono">{topPresignedFiles.length} files</span>
+              </div>
+              <div className="overflow-x-auto max-h-48 overflow-y-auto">
+                {topPresignedFiles.length > 0 ? (
                   <table className="min-w-full text-xs">
                     <thead>
                       <tr className="border-b border-gray-100 text-gray-500 text-[11px]">
@@ -1433,9 +1593,13 @@ export const AnalyticsView: React.FC = () => {
                       ))}
                     </tbody>
                   </table>
-                </div>
+                ) : (
+                  <p className="text-xs text-gray-400 py-6 text-center">
+                    No public files accessed in the {fileBrowserTimeRange === "30d" ? "past 30 days" : "last 24 hours"}.
+                  </p>
+                )}
               </div>
-            )
+            </div>
           }
         >
           <div className="h-44 w-full pt-1">
@@ -1522,7 +1686,14 @@ export const AnalyticsView: React.FC = () => {
               {/* Top 10 Visited Pages */}
               <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2">
                 <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
-                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Visited Pages / Paths</h4>
+                  <div className="flex items-center space-x-2">
+                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Visited Pages / Paths</h4>
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      matomoTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                    }`}>
+                      {matomoTimeRange === "30d" ? "30d" : "24h"}
+                    </span>
+                  </div>
                   <span className="text-[11px] text-gray-400">{topVisitedPages.length} pages</span>
                 </div>
                 {topVisitedPages.length > 0 ? (
@@ -1545,14 +1716,23 @@ export const AnalyticsView: React.FC = () => {
                     </table>
                   </div>
                 ) : (
-                  <p className="text-xs text-gray-400 py-4 text-center">No pageview URLs recorded yet</p>
+                  <p className="text-xs text-gray-400 py-4 text-center">
+                    No pageviews recorded in the {matomoTimeRange === "30d" ? "past 30 days" : "last 24 hours"}.
+                  </p>
                 )}
               </div>
 
               {/* Top Custom Events */}
               <div className="bg-white p-3.5 rounded-lg border border-gray-200 shadow-2xs space-y-2">
                 <div className="flex justify-between items-center border-b border-gray-100 pb-1.5">
-                  <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Custom Events</h4>
+                  <div className="flex items-center space-x-2">
+                    <h4 className="text-xs font-semibold text-gray-800 uppercase tracking-wider">Top Custom Events</h4>
+                    <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                      matomoTimeRange === "30d" ? "bg-purple-100 text-purple-800 border border-purple-200" : "bg-blue-100 text-blue-800 border border-blue-200"
+                    }`}>
+                      {matomoTimeRange === "30d" ? "30d" : "24h"}
+                    </span>
+                  </div>
                   <span className="text-[11px] text-gray-400">{topCustomEvents.length} types</span>
                 </div>
                 {topCustomEvents.length > 0 ? (
@@ -1575,7 +1755,9 @@ export const AnalyticsView: React.FC = () => {
                     </table>
                   </div>
                 ) : (
-                  <p className="text-xs text-gray-400 py-4 text-center">No custom events recorded yet</p>
+                  <p className="text-xs text-gray-400 py-4 text-center">
+                    No custom events recorded in the {matomoTimeRange === "30d" ? "past 30 days" : "last 24 hours"}.
+                  </p>
                 )}
               </div>
             </div>
@@ -1583,7 +1765,14 @@ export const AnalyticsView: React.FC = () => {
         >
           <div className="h-44 w-full pt-1">
             <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={matomoPoints} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
+              <BarChart
+                data={matomoTimeRange === "24h"
+                  ? (liveVisits > 0 || livePageviews > 0 || liveEvents > 0
+                      ? [{ time: "today", visits: liveVisits, pageviews: livePageviews, uniqueVisitors: liveUniqVisitors, events: liveEvents }]
+                      : [])
+                  : matomoPoints}
+                margin={{ top: 5, right: 20, left: 0, bottom: 5 }}
+              >
                 <CartesianGrid strokeDasharray="3 3" vertical={false} />
                 <XAxis dataKey="time" tick={{ fontSize: 10 }} />
                 <YAxis allowDecimals={false} tick={{ fontSize: 10 }} width={35} />
@@ -1973,6 +2162,17 @@ export const AnalyticsView: React.FC = () => {
                 >
                   <ArrowDownTrayIcon className="h-4 w-4 mr-1 text-white" />
                   <span>Download .md</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDownloadHtml}
+                  disabled={reportLoading || (!reportData?.html && !reportData?.markdown)}
+                  className="inline-flex items-center px-3 py-1.5 border border-transparent text-xs font-medium rounded-md shadow-sm text-white bg-blue-600 hover:bg-blue-700 focus:outline-none transition-colors disabled:opacity-50"
+                  title="Download self-contained HTML report with embedded charts"
+                >
+                  <ArrowDownTrayIcon className="h-4 w-4 mr-1 text-white" />
+                  <span>Download .html</span>
                 </button>
               </div>
             </div>

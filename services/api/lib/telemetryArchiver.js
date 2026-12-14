@@ -467,6 +467,12 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
           dayPods++;
           const errCount = Number(record.error_count || 0);
           dayErrors += errCount;
+          if (errCount > 0 && record.pod && record.pod !== 'unknown') {
+            const cleanPod = simplifyPodName(record.pod);
+            if (cleanPod && cleanPod !== 'unknown') {
+              podErrors[cleanPod] = (podErrors[cleanPod] || 0) + errCount;
+            }
+          }
           dayRestarts += Number(record.restart_count || 0);
           dayCpu += Number(record.cpu_usage_cores || 0);
           dayMemory += Number(record.memory_usage_bytes || 0);
@@ -672,23 +678,61 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
             }
           }
 
+          let liveCrit = 0;
+          let liveHigh = 0;
+          let liveMed = 0;
+          let liveLow = 0;
+          let liveCpu = 0;
+          let liveMem = 0;
+          let liveRestarts = 0;
+          let liveErrors = 0;
+          let liveEgress = 0;
+          const livePodErrors = {};
+          const livePodEgress = {};
+
+          for (const record of liveRecords) {
+            liveCrit += Number(record.vulnerabilities_critical || 0);
+            liveHigh += Number(record.vulnerabilities_high || 0);
+            liveMed += Number(record.vulnerabilities_medium || 0);
+            liveLow += Number(record.vulnerabilities_low || 0);
+            liveCpu += Number(record.cpu_usage_cores || 0);
+            liveMem += Number(record.memory_usage_bytes || 0);
+            liveRestarts += Number(record.restart_count || 0);
+            liveErrors += Number(record.error_count || 0);
+            const eg = Number(record.egress_bytes || 0);
+            liveEgress += eg;
+            if (eg > 0 && record.pod && record.pod !== 'unknown') {
+              const cleanPod = simplifyPodName(record.pod);
+              livePodEgress[cleanPod] = (livePodEgress[cleanPod] || 0) + eg;
+            }
+            if (record.error_count > 0 && record.pod && record.pod !== 'unknown') {
+              const cleanPod = simplifyPodName(record.pod);
+              livePodErrors[cleanPod] = (livePodErrors[cleanPod] || 0) + record.error_count;
+            }
+          }
+
           return {
             date: dateStr,
             label: dayLabel,
             timestamp: targetDate.getTime(),
             activePods: liveRecords.length,
-            errorCount: 0,
-            restartCount: 0,
-            cpuCores: 0,
-            memoryMb: 0,
+            errorCount: liveErrors,
+            restartCount: liveRestarts,
+            cpuCores: Number(liveCpu.toFixed(2)),
+            memoryMb: Math.round(liveMem / (1024 * 1024)),
             avgResponseTimeMs: 0,
-            unreadyContainers: 0,
+            unreadyContainers: liveRecords.filter(r => r.is_ready === false).length,
             podImages: {},
             podLatencies: {},
-            totalEgressBytes: 0,
-            podEgress: {},
-            vulnerabilities: { critical: 0, high: 0, medium: 0, low: 0 },
-            podErrors: {},
+            totalEgressBytes: liveEgress,
+            podEgress: livePodEgress,
+            vulnerabilities: {
+              critical: liveCrit,
+              high: liveHigh,
+              medium: liveMed,
+              low: liveLow
+            },
+            podErrors: livePodErrors,
             jupyter: {
               sessions: jupyter.sessions,
               cpuLimit: Number(jupyter.cpuLimit.toFixed(1)),
@@ -728,20 +772,60 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
     dayResults = await Promise.all(offsets.map(readDay));
     trends.dailyHistory = dayResults.filter(d => d.source === 'parquet' || d.source === 'live');
 
-    trends.jupyterSessions = {
-      points: dayResults.map(d => ({
-        time: d.label,
-        date: d.date,
-        timestamp: d.timestamp,
-        sessions: d.jupyter?.sessions || 0,
-        cpuLimit: d.jupyter?.cpuLimit || 0,
-        memLimitGb: d.jupyter?.memLimitGb || 0,
-        cpuUsage: d.jupyter?.cpuUsage || 0,
-        memUsageGb: d.jupyter?.memUsageGb || 0,
-        gpus: d.jupyter?.gpus || 0,
-        usersCount: (d.jupyter?.users || []).length
-      }))
-    };
+    const liveJupyter = (Array.isArray(liveRecords) ? liveRecords : []).filter(
+      r => r.pod && (r.pod.startsWith('jupyter-') || r.jupyter_user)
+    );
+    let curSessions = liveJupyter.length;
+    let curCpu = liveJupyter.reduce((acc, r) => acc + (r.cpu_usage_cores || 0), 0);
+    let curMemGb = liveJupyter.reduce((acc, r) => acc + (r.memory_usage_bytes || 0), 0) / (1024 * 1024 * 1024);
+    let curLimCpu = liveJupyter.reduce((acc, r) => {
+      const lim = parseFloat(r.cpu_limit || '0');
+      return acc + (isNaN(lim) ? 0 : lim);
+    }, 0);
+    let curLimMemGb = liveJupyter.reduce((acc, r) => {
+      const lim = parseFloat(r.memory_limit || '0');
+      return acc + (isNaN(lim) ? 0 : lim);
+    }, 0);
+    let curGpus = liveJupyter.reduce((acc, r) => {
+      const g = parseInt(String(r.gpu_limit || '0'), 10);
+      return acc + (isNaN(g) ? 0 : g);
+    }, 0);
+
+    const hourlyJupyterPoints = [];
+    for (let i = 24; i >= 0; i--) {
+      const ts = now - i * 3600 * 1000;
+      const d = new Date(ts);
+      const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      hourlyJupyterPoints.push({
+        time: timeStr,
+        date: d.toISOString().slice(0, 10),
+        timestamp: ts,
+        sessions: curSessions,
+        cpuLimit: Number(curLimCpu.toFixed(1)),
+        memLimitGb: Number(curLimMemGb.toFixed(1)),
+        cpuUsage: Number(curCpu.toFixed(2)),
+        memUsageGb: Number(curMemGb.toFixed(2)),
+        gpus: curGpus,
+        usersCount: new Set(liveJupyter.map(j => j.jupyter_user || j.pod)).size
+      });
+    }
+
+    const dailyJupyterPoints = dayResults.map(d => ({
+      time: d.label,
+      date: d.date,
+      timestamp: d.timestamp,
+      sessions: d.jupyter?.sessions || 0,
+      cpuLimit: d.jupyter?.cpuLimit || 0,
+      memLimitGb: d.jupyter?.memLimitGb || 0,
+      cpuUsage: d.jupyter?.cpuUsage || 0,
+      memUsageGb: d.jupyter?.memUsageGb || 0,
+      gpus: d.jupyter?.gpus || 0,
+      usersCount: (d.jupyter?.users || []).length
+    }));
+
+    trends.hourlyJupyterSessions = { points: hourlyJupyterPoints };
+    trends.dailyJupyterSessions = { points: dailyJupyterPoints };
+    trends.jupyterSessions = trends.dailyJupyterSessions;
   }
 
   // 2. Multi-day Historical Daily Datasets from cold Parquet storage
@@ -997,6 +1081,29 @@ async function getOperationsTrends(namespace, timeRange = '24h', liveRecords = [
         };
       })
     };
+    trends.dailyJupyterSessions = trends.jupyterSessions;
+  }
+
+  if (!trends.hourlyJupyterSessions) {
+    const defaultHourly = [];
+    for (let i = 24; i >= 0; i--) {
+      const ts = now - i * 3600 * 1000;
+      const d = new Date(ts);
+      const timeStr = `${String(d.getHours()).padStart(2, '0')}:00`;
+      defaultHourly.push({
+        time: timeStr,
+        date: d.toISOString().slice(0, 10),
+        timestamp: ts,
+        sessions: 0,
+        cpuLimit: 0,
+        memLimitGb: 0,
+        cpuUsage: 0,
+        memUsageGb: 0,
+        gpus: 0,
+        usersCount: 0
+      });
+    }
+    trends.hourlyJupyterSessions = { points: defaultHourly };
   }
 
   return trends;
@@ -1108,13 +1215,13 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             const code = Number(record.status_code || 200);
 
             // Classification by endpoint type
-            if (record.event_category === 'search' || ep.includes('/search')) {
+            if (record.event_category === 'search' || ep.includes('/search') || ep.includes('/collections?')) {
               stac.searches += count;
             } else if (ep.includes('/items/') || ep.includes('/queryables')) {
               stac.singleItem += count;
-            } else if (ep.includes('/items')) {
+            } else if (ep.includes('/items') || record.event_category === 'item_access') {
               stac.collectionItems += count;
-            } else if (ep.endsWith('/collections') || ep === '/collections') {
+            } else if (ep.endsWith('/collections') || ep === '/collections' || record.event_category === 'catalog_browse') {
               stac.collectionsList += count;
             } else if (record.event_category === 'collection_access') {
               stac.collectionMetadata += count;
@@ -1194,14 +1301,18 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             byAppType[app] = Math.max(byAppType[app] || 0, count);
 
             if (app === 'eoapi-stac') {
+              const ep = record.endpoint || '';
               if (record.event_category === 'collection_access') {
                 const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
                 stac.collections[colName] = Math.max(stac.collections[colName] || 0, count);
                 if (record.method === 'POST') stac.creates = Math.max(stac.creates, count);
                 else if (record.method === 'PUT' || record.method === 'PATCH') stac.updates = Math.max(stac.updates, count);
                 else if (record.method === 'DELETE') stac.deletes = Math.max(stac.deletes, count);
-              } else if (record.event_category === 'search') {
+                else stac.collectionMetadata = Math.max(stac.collectionMetadata || 0, count);
+              } else if (record.event_category === 'search' || ep.includes('/search') || ep.includes('/collections?')) {
                 stac.searches = Math.max(stac.searches, count);
+              } else if (record.event_category === 'item_access' || ep.includes('/items')) {
+                stac.collectionItems = Math.max(stac.collectionItems || 0, count);
               } else if (record.event_category === 'catalog_browse' || record.endpoint === '/collections') {
                 stac.collectionsList = Math.max(stac.collectionsList, count);
               }
@@ -1265,14 +1376,20 @@ async function getAnalyticsTrends(namespace, timeRange = '30d', liveRecords = []
             byAppType[app] = (byAppType[app] || 0) + count;
 
             if (app === 'eoapi-stac') {
+              const ep = record.endpoint || '';
               if (record.event_category === 'collection_access') {
                 const colName = record.event_name || (record.endpoint ? record.endpoint.replace('/collections/', '') : 'default');
                 stac.collections[colName] = (stac.collections[colName] || 0) + count;
                 if (record.method === 'POST') stac.creates += count;
                 else if (record.method === 'PUT' || record.method === 'PATCH') stac.updates += count;
                 else if (record.method === 'DELETE') stac.deletes += count;
-              } else if (record.event_category === 'search') {
+                else stac.collectionMetadata = (stac.collectionMetadata || 0) + count;
+              } else if (record.event_category === 'search' || ep.includes('/search') || ep.includes('/collections?')) {
                 stac.searches += count;
+              } else if (record.event_category === 'item_access' || ep.includes('/items')) {
+                stac.collectionItems = (stac.collectionItems || 0) + count;
+              } else if (record.event_category === 'catalog_browse' || ep === '/collections' || ep.endsWith('/collections')) {
+                stac.collectionsList = (stac.collectionsList || 0) + count;
               }
             } else if (app === 'workspace-ui') {
               const fName = record.event_name || record.endpoint || 'public';

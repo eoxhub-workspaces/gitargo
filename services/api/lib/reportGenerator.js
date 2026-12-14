@@ -1,6 +1,6 @@
 /**
- * Generates an executive Quarterly Operations and Reliability Report in Markdown format.
- * Suitable for direct download, preview, and copy-pasting into Microsoft Word, LibreOffice, or Google Docs.
+ * Generates executive Quarterly Operations and Analytics Reports in Markdown and open HTML formats.
+ * Suitable for direct download, preview, and printing/copy-pasting into open office suites.
  */
 const axios = require('axios');
 
@@ -51,6 +51,193 @@ function getQuarterName(date = new Date()) {
   return `Q${q} ${d.getUTCFullYear()}`;
 }
 
+function getQuarterMonths(quarterStr) {
+  const match = (quarterStr || '').match(/Q([1-4])\s*(\d{4})/i);
+  let qNum = 4;
+  let year = new Date().getUTCFullYear();
+  if (match) {
+    qNum = parseInt(match[1], 10);
+    year = parseInt(match[2], 10);
+  } else {
+    const now = new Date();
+    qNum = Math.floor(now.getUTCMonth() / 3) + 1;
+    year = now.getUTCFullYear();
+  }
+
+  const MONTH_NAMES = [
+    'January', 'February', 'March',
+    'April', 'May', 'June',
+    'July', 'August', 'September',
+    'October', 'November', 'December'
+  ];
+
+  const startMonthIndex = (qNum - 1) * 3;
+  return [0, 1, 2].map(offset => {
+    const mIdx = startMonthIndex + offset;
+    const monthNum = String(mIdx + 1).padStart(2, '0');
+    return {
+      name: MONTH_NAMES[mIdx],
+      year,
+      key: `${year}-${monthNum}`,
+      label: `${MONTH_NAMES[mIdx]} ${year}`
+    };
+  });
+}
+
+function generateMonthStatsTable(monthDays) {
+  let searches = 0;
+  let collectionItems = 0;
+  let singleItem = 0;
+  let collectionMetadata = 0;
+  let collectionsList = 0;
+  let creates = 0;
+  let updates = 0;
+  let deletes = 0;
+  let renders = 0;
+  let queries = 0;
+
+  for (const d of monthDays) {
+    if (d.stac) {
+      searches += (d.stac.searches || 0);
+      collectionItems += (d.stac.collectionItems || 0);
+      singleItem += (d.stac.singleItem || 0);
+      collectionMetadata += (d.stac.collectionMetadata || 0);
+      collectionsList += (d.stac.collectionsList || 0);
+      creates += (d.stac.creates || 0);
+      updates += (d.stac.updates || 0);
+      deletes += (d.stac.deletes || 0);
+    }
+    if (d.titiler) {
+      renders += (d.titiler.renders || 0);
+    }
+    if (d.tipg) {
+      queries += (d.tipg.queries || 0);
+    }
+  }
+
+  let tableMd = `| Monthly Metric | Recorded Monthly Volume |\n`;
+  tableMd += `| :--- | :--- |\n`;
+  tableMd += `| **Recorded Operational Partitions** | ${monthDays.length} days |\n`;
+  tableMd += `| **STAC Searches (Items & Collections)** | ${searches.toLocaleString()} queries |\n`;
+  tableMd += `| **Collection Items Queries** | ${collectionItems.toLocaleString()} requests |\n`;
+  tableMd += `| **Single Item Retrievals** | ${singleItem.toLocaleString()} requests |\n`;
+  tableMd += `| **Collection Metadata Accesses** | ${collectionMetadata.toLocaleString()} requests |\n`;
+  tableMd += `| **Catalog Browsing / Discovery** | ${collectionsList.toLocaleString()} requests |\n`;
+  tableMd += `| **Collection Mutations** | ${(creates + updates + deletes).toLocaleString()} (${creates} creates, ${updates} updates, ${deletes} deletes) |\n`;
+  tableMd += `| **Dynamic Raster Tile Renders** | ${renders.toLocaleString()} renders |\n`;
+  tableMd += `| **OGC Vector Feature Queries** | ${queries.toLocaleString()} queries |\n\n`;
+  return tableMd;
+}
+
+/**
+ * Converts report Markdown into a standalone, self-contained open HTML document with styling and embedded charts.
+ */
+function markdownToHtmlReport(title, markdown) {
+  let htmlBody = markdown
+    .replace(/^### (.*$)/gim, '<h3>$1</h3>')
+    .replace(/^## (.*$)/gim, '<h2>$1</h2>')
+    .replace(/^# (.*$)/gim, '<h1>$1</h1>')
+    .replace(/^\*\*Report Period:\*\* (.*$)/gim, '<p><strong>Report Period:</strong> $1</p>')
+    .replace(/^\*\*Generated:\*\* (.*$)/gim, '<p><strong>Generated:</strong> $1</p>')
+    .replace(/^\*\*Namespace \/ Workspace:\*\* (.*$)/gim, '<p><strong>Namespace / Workspace:</strong> $1</p>')
+    .replace(/^\*\*Operational Health Status:\*\* (.*$)/gim, '<p><strong>Operational Health Status:</strong> $1</p>')
+    .replace(/^\*\*Active Ingress Applications:\*\* (.*$)/gim, '<p><strong>Active Ingress Applications:</strong> $1</p>')
+    .replace(/!\[([^\]]*)\]\((data:image\/[^;]+;base64,[^)]+)\)/gim, '<div class="chart-container"><img src="$2" alt="$1" style="max-width:100%;height:auto;border-radius:8px;border:1px solid #e2e8f0;margin:16px 0;" /></div>')
+    .replace(/^>\s*(.*$)/gim, '<blockquote>$1</blockquote>')
+    .replace(/\*\*([^*]+)\*\*/gim, '<strong>$1</strong>')
+    .replace(/\*([^*]+)\*/gim, '<em>$1</em>')
+    .replace(/`([^`]+)`/gim, '<code>$1</code>')
+    .replace(/^---$/gim, '<hr style="border:0;border-top:1px solid #e2e8f0;margin:24px 0;" />');
+
+  const lines = htmlBody.split('\n');
+  let inTable = false;
+  let tableHtml = '';
+  const newLines = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (line.startsWith('|') && line.endsWith('|')) {
+      if (!inTable) {
+        inTable = true;
+        tableHtml = '<table>\n';
+      }
+      if (line.match(/^\|(?:\s*:?-+:?\s*\|)+$/)) {
+        continue;
+      }
+      const cells = line.slice(1, -1).split('|').map(c => c.trim());
+      const isHeader = !tableHtml.includes('<tbody>') && !tableHtml.includes('<tr>');
+      if (isHeader) {
+        tableHtml += '<thead><tr>' + cells.map(c => `<th>${c}</th>`).join('') + '</tr></thead>\n<tbody>\n';
+      } else {
+        tableHtml += '<tr>' + cells.map(c => `<td>${c}</td>`).join('') + '</tr>\n';
+      }
+    } else {
+      if (inTable) {
+        inTable = false;
+        tableHtml += '</tbody></table>\n';
+        newLines.push(tableHtml);
+        tableHtml = '';
+      }
+      if (line.length > 0 && !line.startsWith('<h') && !line.startsWith('<p') && !line.startsWith('<hr') && !line.startsWith('<div') && !line.startsWith('<block')) {
+        newLines.push(`<p>${line}</p>`);
+      } else {
+        newLines.push(line);
+      }
+    }
+  }
+  if (inTable) {
+    tableHtml += '</tbody></table>\n';
+    newLines.push(tableHtml);
+  }
+
+  const finalBody = newLines.join('\n');
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>${title}</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.6;
+      color: #1e293b;
+      max-width: 900px;
+      margin: 40px auto;
+      padding: 0 20px;
+      background-color: #ffffff;
+    }
+    h1 { color: #004170; border-bottom: 2px solid #004170; padding-bottom: 8px; font-size: 26px; }
+    h2 { color: #0f172a; margin-top: 32px; border-bottom: 1px solid #cbd5e1; padding-bottom: 6px; font-size: 20px; }
+    h3 { color: #334155; margin-top: 24px; font-size: 16px; }
+    table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 13px; }
+    th, td { border: 1px solid #cbd5e1; padding: 8px 12px; text-align: left; }
+    th { background-color: #f8fafc; font-weight: 600; color: #0f172a; }
+    tr:nth-child(even) { background-color: #f1f5f9; }
+    code { background-color: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 12px; color: #0f172a; }
+    img { max-width: 100%; height: auto; display: block; margin: 16px 0; }
+    blockquote {
+      border-left: 4px solid #f59e0b;
+      background-color: #fffbeb;
+      margin: 16px 0;
+      padding: 12px 16px;
+      border-radius: 0 8px 8px 0;
+      font-size: 13px;
+      color: #92400e;
+    }
+    @media print {
+      body { max-width: 100%; margin: 0; padding: 20px; }
+      h1, h2, h3 { page-break-after: avoid; }
+      table, img { page-break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  ${finalBody}
+</body>
+</html>`;
+}
+
 async function generateQuarterlyReport(data = {}) {
   const {
     namespace = 'default',
@@ -59,7 +246,8 @@ async function generateQuarterlyReport(data = {}) {
     items = [],
     certificates = [],
     resourceSpikes = [],
-    trends = {}
+    trends = {},
+    deployedServices = {}
   } = data;
 
   const now = new Date();
@@ -130,7 +318,12 @@ async function generateQuarterlyReport(data = {}) {
   }
 
   // Generate Embedded Visual Charts (QuickChart.io base64)
-  const [podStatusChartUri, resourceChartUri] = await Promise.all([
+  const quarterMonths = getQuarterMonths(currentQuarter);
+  const currentYearMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const todayDateStr = now.toISOString().slice(0, 10);
+  const todayLabel = `${String(now.getUTCDate()).padStart(2, '0')}.${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+
+  const [podStatusChartUri, ...monthlyOpsCharts] = await Promise.all([
     generateChartDataUri({
       type: 'doughnut',
       data: {
@@ -147,27 +340,53 @@ async function generateQuarterlyReport(data = {}) {
         }
       }
     }),
-    dailyHistory.length > 0 ? generateChartDataUri({
-      type: 'line',
-      data: {
-        labels: dailyHistory.slice(-25).map(d => d.date || d.label),
-        datasets: [
-          { label: 'CPU (Cores)', data: dailyHistory.slice(-25).map(d => Number((d.cpuCores || 0).toFixed(2))), borderColor: '#0284c7', fill: false },
-          { label: 'Memory (GB)', data: dailyHistory.slice(-25).map(d => Number(((d.memoryMb || 0) / 1024).toFixed(2))), borderColor: '#8b5cf6', fill: false }
-        ]
-      },
-      options: {
-        plugins: {
-          title: { display: true, text: 'Historical CPU & Memory Utilization' },
-          legend: { position: 'bottom' }
+    ...quarterMonths.map(async (m) => {
+      const isCurrentMonth = m.key === currentYearMonth;
+      const isFutureMonth = m.key > currentYearMonth;
+      let monthDays = dailyHistory.filter(d => (d.date || '').startsWith(m.key));
+
+      // Ensure in-progress current month incorporates today's live metrics
+      if (isCurrentMonth) {
+        const hasToday = monthDays.some(d => d.date === todayDateStr || d.label === todayLabel);
+        if (!hasToday) {
+          monthDays = [...monthDays, {
+            date: todayDateStr,
+            label: todayLabel,
+            timestamp: now.getTime(),
+            cpuCores: cpuUsage,
+            memoryMb: Math.round(memoryUsage / (1024 * 1024)),
+            errorCount: summary.totalErrors || 0
+          }];
         }
       }
-    }) : Promise.resolve(null)
+
+      if (monthDays.length === 0) {
+        return { month: m, hasData: false, isCurrentMonth, isFutureMonth, chartUri: null, days: [] };
+      }
+
+      const chartUri = await generateChartDataUri({
+        type: 'line',
+        data: {
+          labels: monthDays.map(d => (d.date ? d.date.slice(8) : d.label)),
+          datasets: [
+            { label: 'CPU (Cores)', data: monthDays.map(d => Number((d.cpuCores || 0).toFixed(2))), borderColor: '#0284c7', fill: false },
+            { label: 'Memory (GB)', data: monthDays.map(d => Number(((d.memoryMb || 0) / 1024).toFixed(2))), borderColor: '#8b5cf6', fill: false }
+          ]
+        },
+        options: {
+          plugins: {
+            title: { display: true, text: `${m.label} Resource Utilization` },
+            legend: { position: 'bottom' }
+          }
+        }
+      });
+      return { month: m, hasData: true, isCurrentMonth, isFutureMonth, chartUri, days: monthDays };
+    })
   ]);
 
-  // Build Markdown content
+  // Build Markdown content (zero references to gitargo)
   let md = '';
-  md += `# GitArgo Workspace Operations & Reliability Report\n\n`;
+  md += `# Workspace Operations & Reliability Report\n\n`;
   md += `**Report Period:** ${currentQuarter}\n`;
   md += `**Generated:** ${generatedIso}\n`;
   md += `**Namespace / Workspace:** \`${namespace}\`\n`;
@@ -175,7 +394,7 @@ async function generateQuarterlyReport(data = {}) {
   md += `---\n\n`;
 
   md += `## 1. Executive Summary\n\n`;
-  md += `This report outlines operational health, reliability metrics, resource utilization, SSL/TLS certificate compliance, response latency, and security posture for the GitArgo workspace over the evaluated period. Telemetry data combines Kubernetes cluster state, Loki logs, Prometheus metrics, and cold Parquet historical archives.\n\n`;
+  md += `This report outlines operational health, reliability metrics, resource utilization, SSL/TLS certificate compliance, response latency, and security posture for the workspace over the evaluated period. Telemetry data combines Kubernetes cluster state, Loki logs, Prometheus metrics, and cold Parquet historical archives.\n\n`;
 
   md += `| Key Metric | Recorded Value | Target / SLA | Operational Status |\n`;
   md += `| :--- | :--- | :--- | :--- |\n`;
@@ -198,7 +417,6 @@ async function generateQuarterlyReport(data = {}) {
     md += `| Workload / Pod | Container | Status | Probe | Uptime | Restarts | Latency | Image Version |\n`;
     md += `| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n`;
     for (const item of items) {
-      const isUnhealthy = item.is_failing || item.is_crashloop || (item.status !== 'Running' && item.status !== 'Succeeded');
       const probeStatus = item.is_ready !== false ? '✅ Ready' : '❌ Unready';
       const latencyStr = item.avg_response_time_ms ? `${item.avg_response_time_ms} ms` : '-';
       const imgShort = item.image_version && item.image_version !== 'unknown' ? item.image_version.split('/').pop() : 'N/A';
@@ -276,49 +494,89 @@ async function generateQuarterlyReport(data = {}) {
     md += `*No interactive user notebook worker pods (\`jupyter-*-worker\`) detected in this workspace namespace.*\n\n`;
   }
 
-  md += `## 7. Resource Consumption & Capacity Planning\n\n`;
-  if (resourceChartUri) {
-    md += `![Quarterly Resource Utilization](${resourceChartUri})\n\n`;
-  }
+  // 7. Resource Consumption & Monthly Breakdown
+  md += `## 7. Monthly Resource Consumption & Historical Trends\n\n`;
   md += `- **Live CPU Allocation:** ${cpuUsage.toFixed(2)} Cores\n`;
   md += `- **Live RAM Working Set:** ${formatBytesText(memoryUsage)}\n`;
   if (dailyHistory.length > 0) {
     md += `- **Historical Peak CPU Usage:** ${maxDailyCpu.toFixed(2)} Cores\n`;
     md += `- **Historical Peak Memory Usage:** ${maxDailyMemMb} MB\n`;
   }
+  md += `\n`;
+
+  // 3-Month Operations Breakdown with Preliminary and Missing Callouts
+  for (let i = 0; i < 3; i++) {
+    const m = quarterMonths[i];
+    const chartObj = monthlyOpsCharts[i];
+    const isCur = m.key === currentYearMonth;
+    const isFut = m.key > currentYearMonth;
+
+    md += `### Month ${i + 1}: ${m.label}${isCur ? ' *(In Progress)*' : ''}\n\n`;
+
+    if (isCur) {
+      const todayFormatted = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      md += `> ⚠️ **Preliminary Data Notice:** ${m.name} is currently in progress (telemetry captured through ${todayFormatted}). Metrics for this period are partial and will be finalized upon quarter completion.\n\n`;
+    }
+
+    if (chartObj && chartObj.hasData && chartObj.chartUri) {
+      md += `![${m.label} Resource Utilization](${chartObj.chartUri})\n\n`;
+    } else if (isFut) {
+      md += `> ⏳ **Upcoming Period:** This month has not commenced yet. Operational metrics will be recorded upon commencement.\n\n`;
+    } else {
+      md += `> ℹ️ **No Telemetry Recorded:** Long-term archival data is not available for this period. Workspace workloads were either unprovisioned or idle during this month.\n\n`;
+    }
+  }
+
   if (resourceSpikes.length > 0) {
-    md += `\n### Observed Resource Spikes\n`;
+    md += `### Observed Resource Spikes\n`;
     for (const spike of resourceSpikes) {
       md += `- **${spike.resource}:** ${spike.message} (Baseline: ${spike.baseline}, Current: ${spike.current})\n`;
     }
-  } else {
-    md += `\n*No abnormal resource spikes observed against baseline.*\n`;
+    md += `\n`;
   }
-  md += `\n`;
 
-  md += `## 8. Strategic Recommendations & Action Items\n\n`;
+  // 8. Argo Workflow Executions & Resource Consumption
+  const workflows = data.workflows || { total: 0, running: 0, succeeded: 0, failed: 0, items: [] };
+  md += `## 8. Argo Workflow Executions & Resource Utilization\n\n`;
+  if (workflows.total > 0 || workflows.items?.length > 0) {
+    const cpuHours = workflows.totalCpuDurationSeconds ? (workflows.totalCpuDurationSeconds / 3600).toFixed(2) : '0.00';
+    const memGbHours = workflows.totalMemoryDurationBytes ? (workflows.totalMemoryDurationBytes / (1024 * 1024 * 1024 * 3600)).toFixed(2) : '0.00';
+    md += `- **Total Workflows Executed:** ${workflows.total} workflows\n`;
+    md += `- **Successful Workflows:** ${workflows.succeeded} succeeded\n`;
+    md += `- **Active Running Workflows:** ${workflows.running} active\n`;
+    md += `- **Failed / Errored Workflows:** ${workflows.failed} failed\n`;
+    md += `- **Cumulative Workflow CPU Consumed:** ${cpuHours} Core-Hours\n`;
+    md += `- **Cumulative Workflow Memory Consumed:** ${memGbHours} GB-Hours\n\n`;
+
+    if (workflows.items?.length > 0) {
+      md += `| Workflow Execution | Creator / User | Phase | Progress | Duration | CPU Duration | RAM Duration |\n`;
+      md += `| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n`;
+      for (const wf of workflows.items.slice(0, 15)) {
+        const durStr = formatUptimeText(wf.durationSeconds);
+        const cpuStr = wf.cpuDurationSeconds ? `${wf.cpuDurationSeconds.toFixed(1)}s` : '-';
+        const memStr = wf.memoryDurationBytes ? formatBytesText(wf.memoryDurationBytes) + '·s' : '-';
+        md += `| \`${wf.name}\` | \`${wf.user}\` | ${wf.phase} | ${wf.progress} | ${durStr} | ${cpuStr} | ${memStr} |\n`;
+      }
+      md += `\n`;
+    }
+  } else {
+    md += `*No Argo Workflow execution records detected in this workspace namespace during this quarter.*\n\n`;
+  }
+
+  md += `## 9. Strategic Recommendations & Action Items\n\n`;
   const recommendations = [];
   if (failingPods.length > 0) {
-    recommendations.push(`Resolve active failing or crashlooping pods: ${failingPods.map(p => `\`${p.pod}\``).join(', ')}.`);
-  }
-  if (expiredCerts.length > 0) {
-    recommendations.push(`**Urgent:** Replace expired TLS certificates immediately (${expiredCerts.map(c => `\`${c.name}\``).join(', ')}).`);
-  }
-  if (expiringCerts.filter(c => !c.isExpired).length > 0) {
-    recommendations.push(`Renew TLS certificates expiring within 14 days (${expiringCerts.filter(c => !c.isExpired).map(c => `\`${c.name}\``).join(', ')}).`);
+    recommendations.push(`**Resolve Failing Workloads:** ${failingPods.length} pod(s) are in failing or crashloop states. Check logs with \`kubectl logs\` and events with \`kubectl describe pod\`.`);
   }
   if (critVulns > 0) {
-    recommendations.push(`Patch ${critVulns} Critical CVEs identified in container base images.`);
+    recommendations.push(`**Remediate Critical Vulnerabilities:** ${critVulns} Critical CVEs detected in container images. Update base images in deployment manifests.`);
   }
-  if (resourceSpikes.length > 0) {
-    recommendations.push(`Investigate workload resource surges and adjust Kubernetes CPU/Memory requests/limits accordingly.`);
+  if (expiringCerts.length > 0) {
+    recommendations.push(`**Renew Ingress Certificates:** ${expiringCerts.length} TLS secret(s) expire within 14 days.`);
   }
   if (recommendations.length === 0) {
-    recommendations.push(`All operational parameters are nominal. Continue daily Parquet cold storage archiving and automated weekly vulnerability scans.`);
-    recommendations.push(`Review upcoming TLS certificate expiration dates at least 30 days in advance.`);
-    recommendations.push(`Maintain regular cluster node patch cycles and backup routines.`);
+    recommendations.push(`**All Systems Nominal:** Workloads and certificates meet all operational criteria. Continue periodic monitoring and automated archiving.`);
   }
-
   for (let i = 0; i < recommendations.length; i++) {
     md += `${i + 1}. ${recommendations[i]}\n`;
   }
@@ -326,6 +584,7 @@ async function generateQuarterlyReport(data = {}) {
 
   return {
     markdown: md,
+    html: markdownToHtmlReport('Workspace Operations & Reliability Report', md),
     metadata: {
       quarter: currentQuarter,
       generatedAt: generatedIso,
@@ -349,7 +608,8 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
     quarter = null,
     summary = {},
     items = [],
-    trends = {}
+    trends = {},
+    deployedServices = {}
   } = data;
 
   const now = new Date();
@@ -357,13 +617,16 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
   const generatedIso = now.toISOString();
 
   const totalRequests = summary.totalRequests || items.reduce((acc, i) => acc + (i.request_count || 0), 0);
-  const activeApps = summary.activeApps || Object.keys(summary.byAppType || {}).length;
 
   const dailyHistory = trends.dailyHistory || [];
   const topCollections = trends.topCollections || [];
 
   // STAC metrics
   let totalStacSearches = 0;
+  let totalStacCollectionItems = 0;
+  let totalStacSingleItem = 0;
+  let totalStacCollectionMetadata = 0;
+  let totalStacCollectionsList = 0;
   let totalStacCreates = 0;
   let totalStacUpdates = 0;
   let totalStacDeletes = 0;
@@ -373,6 +636,10 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
   for (const day of dailyHistory) {
     if (day.stac) {
       totalStacSearches += (day.stac.searches || 0);
+      totalStacCollectionItems += (day.stac.collectionItems || 0);
+      totalStacSingleItem += (day.stac.singleItem || 0);
+      totalStacCollectionMetadata += (day.stac.collectionMetadata || 0);
+      totalStacCollectionsList += (day.stac.collectionsList || 0);
       totalStacCreates += (day.stac.creates || 0);
       totalStacUpdates += (day.stac.updates || 0);
       totalStacDeletes += (day.stac.deletes || 0);
@@ -388,10 +655,19 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
   // Also include today's live items
   for (const item of items) {
     if (item.app_type === 'eoapi-stac') {
-      if (item.event_category === 'search') totalStacSearches += item.request_count || 0;
-      else if (item.method === 'POST') totalStacCreates += item.request_count || 0;
-      else if (item.method === 'PUT' || item.method === 'PATCH') totalStacUpdates += item.request_count || 0;
-      else if (item.method === 'DELETE') totalStacDeletes += item.request_count || 0;
+      const ep = item.endpoint || '';
+      if (item.event_category === 'search' || ep.includes('/search') || ep.includes('/collections?')) {
+        totalStacSearches += item.request_count || 0;
+      } else if (item.event_category === 'item_access' || ep.includes('/items')) {
+        totalStacCollectionItems += item.request_count || 0;
+      } else if (item.event_category === 'collection_access') {
+        if (item.method === 'POST') totalStacCreates += item.request_count || 0;
+        else if (item.method === 'PUT' || item.method === 'PATCH') totalStacUpdates += item.request_count || 0;
+        else if (item.method === 'DELETE') totalStacDeletes += item.request_count || 0;
+        else totalStacCollectionMetadata += item.request_count || 0;
+      } else if (item.event_category === 'catalog_browse' || ep === '/collections') {
+        totalStacCollectionsList += item.request_count || 0;
+      }
     } else if (item.app_type === 'eoapi-titiler') {
       totalTitilerRenders += item.request_count || 0;
     } else if (item.app_type === 'eoapi-tipg') {
@@ -401,15 +677,46 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
 
   const totalStacMutations = totalStacCreates + totalStacUpdates + totalStacDeletes;
 
-  // Generate Embedded Visual Charts (QuickChart.io base64)
-  const appKeys = Object.keys(summary.byAppType || {});
-  const [appTrafficChartUri, stacActivityChartUri] = await Promise.all([
+  // Accurate active services detection across deployed pods, live requests, and quarterly history
+  const allDetectedApps = new Set();
+  for (const item of items) {
+    if (item.app_type) allDetectedApps.add(item.app_type);
+  }
+  for (const day of dailyHistory) {
+    if (day.byAppType) {
+      for (const app of Object.keys(day.byAppType)) allDetectedApps.add(app);
+    }
+    if (day.stac && ((day.stac.searches || 0) > 0 || (day.stac.creates || 0) > 0 || (day.stac.updates || 0) > 0 || (day.stac.deletes || 0) > 0)) allDetectedApps.add('eoapi-stac');
+    if (day.titiler && (day.titiler.renders || 0) > 0) allDetectedApps.add('eoapi-titiler');
+    if (day.tipg && (day.tipg.queries || 0) > 0) allDetectedApps.add('eoapi-tipg');
+    if (day.fileBrowser && (day.fileBrowser.totalPresigned || 0) > 0) allDetectedApps.add('workspace-ui');
+    if (day.matomo && (day.matomo.visits || 0) > 0) allDetectedApps.add('matomo-spa');
+  }
+  if (deployedServices?.stac) allDetectedApps.add('eoapi-stac');
+  if (deployedServices?.titiler) allDetectedApps.add('eoapi-titiler');
+  if (deployedServices?.tipg) allDetectedApps.add('eoapi-tipg');
+  if (deployedServices?.matomo) allDetectedApps.add('matomo-spa');
+  if (deployedServices?.fileBrowser) allDetectedApps.add('workspace-ui');
+  if (summary.byAppType) {
+    for (const app of Object.keys(summary.byAppType)) allDetectedApps.add(app);
+  }
+
+  const activeApps = Math.max(allDetectedApps.size, summary.activeApps || 0);
+
+  // Generate 3-Month Breakdown of Application Activity Charts
+  const quarterMonths = getQuarterMonths(currentQuarter);
+  const currentYearMonth = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const todayDateStr = now.toISOString().slice(0, 10);
+  const todayLabel = `${String(now.getUTCDate()).padStart(2, '0')}.${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+  const appKeys = Array.from(allDetectedApps);
+
+  const [appTrafficChartUri, ...monthlyCharts] = await Promise.all([
     appKeys.length > 0 ? generateChartDataUri({
       type: 'doughnut',
       data: {
         labels: appKeys,
         datasets: [{
-          data: appKeys.map(k => summary.byAppType[k]?.total_requests || 0),
+          data: appKeys.map(k => (summary.byAppType && summary.byAppType[k]?.total_requests) || 1),
           backgroundColor: ['#004170', '#00a3e0', '#10b981', '#f59e0b', '#8b5cf6']
         }]
       },
@@ -420,27 +727,69 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
         }
       }
     }) : Promise.resolve(null),
-    dailyHistory.length > 0 ? generateChartDataUri({
-      type: 'bar',
-      data: {
-        labels: dailyHistory.slice(-25).map(d => d.date || d.label),
-        datasets: [
-          { label: 'Searches', data: dailyHistory.slice(-25).map(d => d.stac?.searches || 0), backgroundColor: '#0284c7' },
-          { label: 'Mutations', data: dailyHistory.slice(-25).map(d => (d.stac?.creates || 0) + (d.stac?.updates || 0) + (d.stac?.deletes || 0)), backgroundColor: '#8b5cf6' }
-        ]
-      },
-      options: {
-        plugins: {
-          title: { display: true, text: 'STAC Searches and Mutations Evolution' },
-          legend: { position: 'bottom' }
-        },
-        scales: { x: { stacked: true }, y: { stacked: true } }
+    ...quarterMonths.map(async (m) => {
+      const isCurrentMonth = m.key === currentYearMonth;
+      const isFutureMonth = m.key > currentYearMonth;
+      let monthDays = dailyHistory.filter(d => (d.date || '').startsWith(m.key));
+
+      // Ensure in-progress current month incorporates today's live metrics
+      if (isCurrentMonth) {
+        const hasToday = monthDays.some(d => d.date === todayDateStr || d.label === todayLabel);
+        if (!hasToday) {
+          monthDays = [...monthDays, {
+            date: todayDateStr,
+            label: todayLabel,
+            timestamp: now.getTime(),
+            totalRequests,
+            stac: {
+              searches: totalStacSearches,
+              collectionItems: totalStacCollectionItems,
+              singleItem: totalStacSingleItem,
+              collectionMetadata: totalStacCollectionMetadata,
+              collectionsList: totalStacCollectionsList,
+              creates: totalStacCreates,
+              updates: totalStacUpdates,
+              deletes: totalStacDeletes
+            },
+            titiler: {
+              renders: totalTitilerRenders
+            },
+            tipg: {
+              queries: totalTipgQueries
+            }
+          }];
+        }
       }
-    }) : Promise.resolve(null)
+
+      if (monthDays.length === 0) {
+        return { month: m, hasData: false, isCurrentMonth, isFutureMonth, chartUri: null, days: [] };
+      }
+
+      const chartUri = await generateChartDataUri({
+        type: 'bar',
+        data: {
+          labels: monthDays.map(d => (d.date ? d.date.slice(8) : d.label)),
+          datasets: [
+            { label: 'STAC Searches', data: monthDays.map(d => d.stac?.searches || 0), backgroundColor: '#004170' },
+            { label: 'Tile Renders', data: monthDays.map(d => d.titiler?.renders || 0), backgroundColor: '#00a3e0' },
+            { label: 'Vector Queries', data: monthDays.map(d => d.tipg?.queries || 0), backgroundColor: '#10b981' },
+            { label: 'Mutations', data: monthDays.map(d => (d.stac?.creates || 0) + (d.stac?.updates || 0) + (d.stac?.deletes || 0)), backgroundColor: '#8b5cf6' }
+          ]
+        },
+        options: {
+          plugins: {
+            title: { display: true, text: `${m.label} Daily Activity Evolution` },
+            legend: { position: 'bottom' }
+          },
+          scales: { x: { stacked: true }, y: { stacked: true } }
+        }
+      });
+      return { month: m, hasData: true, isCurrentMonth, isFutureMonth, chartUri, days: monthDays };
+    })
   ]);
 
   let md = '';
-  md += `# GitArgo Workspace Analytics & Service Access Report\n\n`;
+  md += `# Workspace Analytics & Service Access Report\n\n`;
   md += `**Report Period:** ${currentQuarter}\n`;
   md += `**Generated:** ${generatedIso}\n`;
   md += `**Namespace / Workspace:** \`${namespace}\`\n`;
@@ -453,21 +802,52 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
   md += `| Service Access Metric | Recorded Volume | Primary Ingress Protocol | Operational Activity |\n`;
   md += `| :--- | :--- | :--- | :--- |\n`;
   md += `| **Total Evaluated Requests** | **${totalRequests.toLocaleString()} requests** | HTTP / REST | ${totalRequests > 0 ? 'Active Workload Traffic' : 'Idle / Inactive'} |\n`;
-  md += `| **STAC Catalog Searches** | ${totalStacSearches.toLocaleString()} queries | POST/GET /search | ${totalStacSearches > 0 ? 'Active Catalog Queries' : 'No Searches'} |\n`;
-  md += `| **STAC Collection Mutations** | ${totalStacMutations.toLocaleString()} operations | POST / PUT / DELETE | ${totalStacMutations > 0 ? `${totalStacCreates} creates, ${totalStacUpdates} updates, ${totalStacDeletes} deletes` : 'Catalog Static'} |\n`;
+  md += `| **STAC Searches (Items & Collections)** | ${totalStacSearches.toLocaleString()} queries | POST/GET /search & /collections? | ${totalStacSearches > 0 ? 'Active Catalog Queries' : 'No Searches'} |\n`;
+  md += `| **STAC Collection Items Queries** | ${totalStacCollectionItems.toLocaleString()} requests | GET /collections/{id}/items | ${totalStacCollectionItems > 0 ? 'Active Items Queries' : 'No Item Queries'} |\n`;
+  md += `| **STAC Single Item Retrievals** | ${totalStacSingleItem.toLocaleString()} requests | GET /collections/{id}/items/{item} | ${totalStacSingleItem > 0 ? 'Direct Item Retrievals' : 'No Single Item Accesses'} |\n`;
+  md += `| **STAC Collection Metadata Accesses** | ${totalStacCollectionMetadata.toLocaleString()} requests | GET /collections/{id} | ${totalStacCollectionMetadata > 0 ? 'Collection Metadata Inspected' : 'No Collection Accesses'} |\n`;
+  md += `| **STAC Catalog Browsing / Discovery** | ${totalStacCollectionsList.toLocaleString()} requests | GET /collections & / | ${totalStacCollectionsList > 0 ? 'Active Catalog Browsing' : 'No Catalog Browsing'} |\n`;
+  md += `| **STAC Collection Ingestion / Mutations** | ${totalStacMutations.toLocaleString()} operations | POST / PUT / DELETE | ${totalStacMutations > 0 ? `${totalStacCreates} creates, ${totalStacUpdates} updates, ${totalStacDeletes} deletes` : 'Catalog Static'} |\n`;
   md += `| **Dynamic Raster Tile Renders** | ${totalTitilerRenders.toLocaleString()} renders | OGC / TiTiler | ${totalTitilerRenders > 0 ? 'Active Tile Engine' : 'Idle'} |\n`;
   md += `| **Vector Feature Queries** | ${totalTipgQueries.toLocaleString()} queries | OGC Features / TiPg | ${totalTipgQueries > 0 ? 'Active Vector Queries' : 'Idle'} |\n`;
   md += `| **Cold Parquet Historical Days** | ${dailyHistory.length} recorded partitions | S3 Hive Partitions | Cold Archive Enabled |\n\n`;
 
-  md += `## 2. eoAPI Geospatial Suite Activity\n\n`;
-  if (stacActivityChartUri) {
-    md += `![STAC Activity Evolution](${stacActivityChartUri})\n\n`;
+  // 2. eoAPI Geospatial Suite Monthly Activity Breakdown (3-month charts)
+  md += `## 2. eoAPI Geospatial Suite Monthly Activity Breakdown\n\n`;
+  md += `Detailed operational breakdown across the three months of **${currentQuarter}**:\n\n`;
+
+  for (let i = 0; i < 3; i++) {
+    const m = quarterMonths[i];
+    const chartObj = monthlyCharts[i];
+    const isCur = m.key === currentYearMonth;
+    const isFut = m.key > currentYearMonth;
+
+    md += `### Month ${i + 1}: ${m.label}${isCur ? ' *(In Progress)*' : ''}\n\n`;
+
+    if (isCur) {
+      const todayFormatted = now.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+      md += `> ⚠️ **Preliminary Data Notice:** ${m.name} is currently in progress (telemetry captured through ${todayFormatted}). Metrics for this period are partial and will be finalized upon quarter completion.\n\n`;
+    }
+
+    if (chartObj && chartObj.hasData && chartObj.chartUri) {
+      md += `![${m.label} Daily Activity Evolution](${chartObj.chartUri})\n\n`;
+      md += generateMonthStatsTable(chartObj.days);
+    } else if (isFut) {
+      md += `> ⏳ **Upcoming Period:** This month has not commenced yet. Service activity will be recorded upon commencement.\n\n`;
+    } else {
+      md += `> ℹ️ **No Telemetry Recorded:** Long-term archival data is not available for this period. Workspace services were either unprovisioned or recorded zero external traffic during this month.\n\n`;
+    }
   }
-  md += `### STAC Catalog Operations\n`;
+
+  md += `### Aggregate STAC Catalog Operations\n`;
+  md += `- **STAC Searches (Item & Filtered Collection Queries):** ${totalStacSearches.toLocaleString()} queries\n`;
+  md += `- **Collection Items Queries (\`/collections/{id}/items\`):** ${totalStacCollectionItems.toLocaleString()} requests\n`;
+  md += `- **Individual Item Retrievals (\`/collections/{id}/items/{id}\`):** ${totalStacSingleItem.toLocaleString()} requests\n`;
+  md += `- **Collection Metadata Accesses (\`/collections/{id}\`):** ${totalStacCollectionMetadata.toLocaleString()} requests\n`;
+  md += `- **Catalog Browsing / Discovery (\`/collections\`, \`/\`):** ${totalStacCollectionsList.toLocaleString()} requests\n`;
   md += `- **New Collections Ingested (POST):** ${totalStacCreates}\n`;
   md += `- **Collection Updates (PUT/PATCH):** ${totalStacUpdates}\n`;
-  md += `- **Collection Deletions (DELETE):** ${totalStacDeletes}\n`;
-  md += `- **Catalog Item Searches:** ${totalStacSearches}\n\n`;
+  md += `- **Collection Deletions (DELETE):** ${totalStacDeletes}\n\n`;
 
   if (topCollections.length > 0) {
     md += `### Most Accessed STAC Collections\n\n`;
@@ -532,6 +912,7 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
 
   return {
     markdown: md,
+    html: markdownToHtmlReport('Workspace Analytics & Service Access Report', md),
     metadata: {
       quarter: currentQuarter,
       generatedAt: generatedIso,
@@ -539,6 +920,10 @@ async function generateAnalyticsQuarterlyReport(data = {}) {
       totalRequests,
       activeApps,
       stacSearches: totalStacSearches,
+      stacCollectionItems: totalStacCollectionItems,
+      stacSingleItem: totalStacSingleItem,
+      stacCollectionMetadata: totalStacCollectionMetadata,
+      stacCollectionsList: totalStacCollectionsList,
       stacMutations: totalStacMutations
     }
   };
@@ -548,6 +933,9 @@ module.exports = {
   formatUptimeText,
   formatBytesText,
   getQuarterName,
+  getQuarterMonths,
+  generateMonthStatsTable,
+  markdownToHtmlReport,
   generateQuarterlyReport,
   generateAnalyticsQuarterlyReport
 };

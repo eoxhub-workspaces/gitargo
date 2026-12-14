@@ -103,7 +103,8 @@ test('generateQuarterlyReport generates comprehensive markdown and metadata', as
   assert.strictEqual(report.metadata.quarter, 'Q4 2026');
   assert.strictEqual(report.metadata.namespace, 'test-ws');
   assert.strictEqual(report.metadata.availabilityPercent, '100.0');
-  assert.ok(report.markdown.includes('# GitArgo Workspace Operations & Reliability Report'));
+  assert.ok(report.markdown.includes('# Workspace Operations & Reliability Report'));
+  assert.ok(report.html.includes('Workspace Operations & Reliability Report'));
   assert.ok(report.markdown.includes('eoapi-stac-1234'));
   assert.ok(report.markdown.includes('ingress-tls'));
   assert.ok(report.markdown.includes('Executive Summary'));

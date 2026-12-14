@@ -58,10 +58,12 @@ const DEFAULT_LOKI_TIMEOUT = parseInt(process.env.LOKI_TIMEOUT_MS || '30000', 10
 async function queryLokiRange(query, startMs, endMs, step = '1h', timeoutMs = DEFAULT_LOKI_TIMEOUT) {
   const baseURL = await discoverLokiUrl();
   try {
+    const sNs = `${BigInt(Math.floor(startMs)) * 1000000n}`;
+    const eNs = `${BigInt(Math.floor(endMs)) * 1000000n}`;
     const params = {
       query,
-      start: `${startMs * 1000000}`, // Loki expects nanoseconds
-      end: `${endMs * 1000000}`,
+      start: sNs,
+      end: eNs,
       step
     };
     const response = await axios.get(`${baseURL}/loki/api/v1/query_range`, {
