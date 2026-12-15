@@ -92,7 +92,7 @@ export const LogErrorsCard: React.FC<LogErrorsCardProps> = ({
           </div>
         ) : timeRange === "24h" ? (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
+            <BarChart
               data={logPoints}
               margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
             >
@@ -100,20 +100,18 @@ export const LogErrorsCard: React.FC<LogErrorsCardProps> = ({
               <XAxis dataKey="time" tick={{ fontSize: 10 }} />
               <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
               <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
               {activeLogPods.map((pod, index) => (
-                <Area
+                <Bar
                   key={pod}
                   type="monotone"
                   dataKey={pod}
                   name={pod === "totalErrors" ? "Errors" : simplifyPodName(pod)}
                   stackId="1"
-                  stroke={POD_COLORS[index % POD_COLORS.length]}
                   fill={POD_COLORS[index % POD_COLORS.length]}
-                  fillOpacity={0.6}
+                  radius={[2, 2, 0, 0]}
                 />
               ))}
-            </AreaChart>
+            </BarChart>
           </ResponsiveContainer>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
@@ -125,7 +123,6 @@ export const LogErrorsCard: React.FC<LogErrorsCardProps> = ({
               <XAxis dataKey="time" tick={{ fontSize: 10 }} />
               <YAxis allowDecimals={false} tick={{ fontSize: 10 }} />
               <Tooltip />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
               {activeLogPods.map((pod, index) => (
                 <Bar
                   key={pod}

@@ -288,9 +288,6 @@ export const OperationsView: React.FC = () => {
       (d.vulnerabilities?.low || 0)
   }));
 
-  // Jupyter sessions data
-  const jupyterSessionsData = data?.trends?.jupyterSessions?.points || [];
-
   if (loading) {
     return (
       <div className="flex justify-center items-center h-full min-h-[400px]">
@@ -414,8 +411,8 @@ export const OperationsView: React.FC = () => {
       <JupyterSessionsCard
         timeRange={jupyterTimeRange}
         onTimeRangeChange={setJupyterTimeRange}
-        jupyterSessionsData={jupyterSessionsData}
         items={items}
+        trends={data?.trends}
       />
 
       {(workflows.total > 0 ||

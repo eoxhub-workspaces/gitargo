@@ -46,3 +46,19 @@ export const parseResourceMemory = (memStr?: string | null): number => {
   if (str.endsWith("Ki") || str.endsWith("K")) return num * 1024;
   return num;
 };
+
+/**
+ * Formats a resource memory value (e.g., '10.8G', '512Mi', '2Gi') into a clean short display string.
+ */
+export const formatResourceMemory = (val?: string | number | null): string => {
+  if (!val || val === "unlimited" || val === "0")
+    return val ? String(val) : "unlimited";
+  const num = parseFloat(String(val));
+  if (isNaN(num)) return String(val);
+  const s = String(val).toLowerCase();
+  if (s.endsWith("gi") || s.endsWith("g")) return `${num}G`;
+  if (s.endsWith("mi") || s.endsWith("m")) {
+    return num >= 1024 ? `${(num / 1024).toFixed(1)}G` : `${num}M`;
+  }
+  return `${num}`;
+};

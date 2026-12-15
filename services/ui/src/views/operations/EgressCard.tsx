@@ -1,8 +1,8 @@
 import React, { useState } from "react";
 import { GlobeAltIcon } from "@heroicons/react/24/outline";
 import {
-  AreaChart,
-  Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -77,31 +77,6 @@ export const EgressCard: React.FC<EgressCardProps> = ({
       metrics={egressMetrics}
       activeMetric={activeMetric}
       onSelectMetric={(id) => setActiveMetric(id as "egress" | "rate")}
-      bottomContent={
-        activeEgressWorkloads.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1">
-            <span className="text-[10px] font-bold text-gray-500 uppercase tracking-wider mr-1">
-              Active Workloads:
-            </span>
-            {activeEgressWorkloads.slice(0, 8).map((w, idx) => (
-              <span
-                key={w}
-                className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-medium bg-emerald-50 text-emerald-800 border border-emerald-200"
-              >
-                <span
-                  className="w-1.5 h-1.5 rounded-full"
-                  style={{
-                    backgroundColor: POD_COLORS[idx % POD_COLORS.length]
-                  }}
-                />
-                <span className="truncate max-w-[140px]" title={w}>
-                  {simplifyPodName(w)}
-                </span>
-              </span>
-            ))}
-          </div>
-        )
-      }
     >
       <div className="h-60 w-full">
         {!hasAnyRecordedEgress ? (
@@ -117,7 +92,7 @@ export const EgressCard: React.FC<EgressCardProps> = ({
           </div>
         ) : (
           <ResponsiveContainer width="100%" height="100%">
-            <AreaChart
+            <BarChart
               data={egressPoints}
               margin={{ top: 10, right: 30, left: 0, bottom: 0 }}
             >
@@ -128,20 +103,18 @@ export const EgressCard: React.FC<EgressCardProps> = ({
                 tick={{ fontSize: 10 }}
               />
               <Tooltip formatter={(value: any) => formatBytes(Number(value))} />
-              <Legend wrapperStyle={{ fontSize: 11 }} />
               {activeEgressWorkloads.map((w, index) => (
-                <Area
+                <Bar
                   key={w}
                   type="monotone"
                   dataKey={w}
                   name={simplifyPodName(w)}
                   stackId="1"
-                  stroke={POD_COLORS[index % POD_COLORS.length]}
                   fill={POD_COLORS[index % POD_COLORS.length]}
-                  fillOpacity={0.6}
+                  radius={[2, 2, 0, 0]}
                 />
               ))}
-            </AreaChart>
+            </BarChart>
           </ResponsiveContainer>
         )}
       </div>

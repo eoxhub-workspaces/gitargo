@@ -674,13 +674,6 @@ export const AnalyticsView: React.FC = () => {
         hasColdStorage={Boolean(data?.coldStorage?.enabled)}
       />
 
-      {/* Traffic Share by Application */}
-      <TrafficShareCard
-        chartData={chartData}
-        totalRequests={totalRequests}
-        appColors={APP_COLORS}
-      />
-
       {/* eoAPI Geospatial Services Suite */}
       {eoapiCollapsed ? (
         <div className="border border-gray-200 bg-white rounded-xl p-4 shadow-2xs">
@@ -826,6 +819,13 @@ export const AnalyticsView: React.FC = () => {
         topCustomEvents={topCustomEvents}
       />
 
+      {/* Traffic Share by Application */}
+      <TrafficShareCard
+        chartData={chartData}
+        totalRequests={totalRequests}
+        appColors={APP_COLORS}
+      />
+      
       {/* Application Access Events Table */}
       <RawEventsTable
         items={items}
