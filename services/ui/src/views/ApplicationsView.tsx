@@ -17,7 +17,6 @@ import {
   CheckCircleIcon,
   ShieldExclamationIcon,
   ShieldCheckIcon,
-  FunnelIcon,
   ClockIcon
 } from "@heroicons/react/24/outline";
 import toast from "react-hot-toast";
@@ -477,7 +476,8 @@ const ApplicationsView: React.FC = () => {
   const [showFormModal, setShowFormModal] = useState(false);
   const [showStatusModal, setShowStatusModal] = useState(false);
   const [showLogModal, setShowLogModal] = useState(false);
-  const [vulnFilterOnlyAction, setVulnFilterOnlyAction] = useState<boolean>(true);
+  const [vulnFilterOnlyAction, setVulnFilterOnlyAction] =
+    useState<boolean>(true);
 
   // Selected Application states for modals
   const [selectedAppName, setSelectedAppName] = useState<string>("");
@@ -1455,274 +1455,283 @@ const ApplicationsView: React.FC = () => {
       {/* Main Scrollable Content */}
       <div className="flex-1 overflow-y-auto p-8 max-w-7xl mx-auto w-full space-y-6 pb-8 min-h-0">
         {loading ? (
-        <div className="flex justify-center items-center h-64">
-          <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#004170]"></div>
-        </div>
-      ) : apps.length === 0 ? (
-        <div className="text-center bg-white shadow rounded-lg p-16">
-          <CpuChipIcon className="mx-auto h-12 w-12 text-gray-400" />
-          <h3 className="mt-2 text-sm font-medium text-gray-900">
-            No applications
-          </h3>
-          <p className="mt-1 text-sm text-gray-500">
-            Get started by creating a new microservice.
-          </p>
-          <div className="mt-6">
-            <button
-              onClick={handleOpenNewModal}
-              className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-[#004170] hover:bg-[#002f54] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
-            >
-              <PlusIcon className="-ml-1 mr-2 h-5 w-5" aria-hidden="true" />
-              New Application
-            </button>
+          <div className="flex justify-center items-center h-64">
+            <div className="animate-spin rounded-full h-10 w-10 border-b-2 border-[#004170]"></div>
           </div>
-        </div>
-      ) : (
-        <div className="bg-white shadow overflow-x-auto sm:rounded-lg">
-          <table className="min-w-full divide-y divide-gray-200">
-            <thead className="bg-gray-50">
-              <tr>
-                <th
-                  scope="col"
-                  className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                >
-                  Application Name
-                </th>
-                <th
-                  scope="col"
-                  className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                >
-                  Storage Files
-                </th>
-                <th
-                  scope="col"
-                  className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
-                >
-                  Status
-                </th>
-                <th
-                  scope="col"
-                  className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider pr-8"
-                >
-                  Actions
-                </th>
-              </tr>
-            </thead>
-            <tbody className="bg-white divide-y divide-gray-200">
-              {apps.map((app) => (
-                <tr
-                  key={app.name}
-                  className={`hover:bg-gray-50 transition-colors ${
-                    isAppDisabled(app.name) ? "opacity-60 bg-gray-50/50" : ""
-                  }`}
-                >
-                  <td className="px-6 py-4 min-w-[260px]">
-                    <div className="flex items-center">
-                      <div className="flex-shrink-0 h-10 w-10 flex items-center justify-center bg-blue-50 text-[#004170] rounded-lg">
-                        <CpuChipIcon className="h-6 w-6" />
-                      </div>
-                      <div className="ml-4 min-w-0 flex-1">
-                        <div className="text-sm font-semibold text-gray-900 break-words flex items-center flex-wrap gap-1">
-                          <span>{app.name}</span>
-                          {app.component && (
-                            <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-purple-50 text-purple-700 border border-purple-200">
-                              Component: {app.component}
-                            </span>
-                          )}
+        ) : apps.length === 0 ? (
+          <div className="text-center bg-white shadow rounded-lg p-16">
+            <CpuChipIcon className="mx-auto h-12 w-12 text-gray-400" />
+            <h3 className="mt-2 text-sm font-medium text-gray-900">
+              No applications
+            </h3>
+            <p className="mt-1 text-sm text-gray-500">
+              Get started by creating a new microservice.
+            </p>
+            <div className="mt-6">
+              <button
+                onClick={handleOpenNewModal}
+                className="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-[#004170] hover:bg-[#002f54] focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-indigo-500"
+              >
+                <PlusIcon className="-ml-1 mr-2 h-5 w-5" aria-hidden="true" />
+                New Application
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white shadow overflow-x-auto sm:rounded-lg">
+            <table className="min-w-full divide-y divide-gray-200">
+              <thead className="bg-gray-50">
+                <tr>
+                  <th
+                    scope="col"
+                    className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
+                  >
+                    Application Name
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
+                  >
+                    Storage Files
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider"
+                  >
+                    Status
+                  </th>
+                  <th
+                    scope="col"
+                    className="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider pr-8"
+                  >
+                    Actions
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="bg-white divide-y divide-gray-200">
+                {apps.map((app) => (
+                  <tr
+                    key={app.name}
+                    className={`hover:bg-gray-50 transition-colors ${
+                      isAppDisabled(app.name) ? "opacity-60 bg-gray-50/50" : ""
+                    }`}
+                  >
+                    <td className="px-6 py-4 min-w-[260px]">
+                      <div className="flex items-center">
+                        <div className="flex-shrink-0 h-10 w-10 flex items-center justify-center bg-blue-50 text-[#004170] rounded-lg">
+                          <CpuChipIcon className="h-6 w-6" />
                         </div>
-                        {!isAppDisabled(app.name) &&
-                          getIngressUrls(app.name).length > 0 && (
-                            <div className="mt-1 space-y-1">
-                              {getIngressUrls(app.name).map((ing, idx) => (
-                                <div key={idx} className="text-xs">
-                                  {statuses[app.name]?.ingress?.ready ? (
-                                    <a
-                                      href={ing.url}
-                                      target="_blank"
-                                      rel="noopener noreferrer"
-                                      className="text-blue-600 hover:text-blue-800 hover:underline flex items-center max-w-xs sm:max-w-md truncate"
-                                      title={ing.url}
-                                    >
-                                      <EyeIcon className="h-3 w-3 mr-1 inline-block flex-shrink-0" />
-                                      <span className="truncate">
-                                        {ing.url}
+                        <div className="ml-4 min-w-0 flex-1">
+                          <div className="text-sm font-semibold text-gray-900 break-words flex items-center flex-wrap gap-1">
+                            <span>{app.name}</span>
+                            {app.component && (
+                              <span className="px-2 py-0.5 text-[10px] font-semibold rounded bg-purple-50 text-purple-700 border border-purple-200">
+                                Component: {app.component}
+                              </span>
+                            )}
+                          </div>
+                          {!isAppDisabled(app.name) &&
+                            getIngressUrls(app.name).length > 0 && (
+                              <div className="mt-1 space-y-1">
+                                {getIngressUrls(app.name).map((ing, idx) => (
+                                  <div key={idx} className="text-xs">
+                                    {statuses[app.name]?.ingress?.ready ? (
+                                      <a
+                                        href={ing.url}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="text-blue-600 hover:text-blue-800 hover:underline flex items-center max-w-xs sm:max-w-md truncate"
+                                        title={ing.url}
+                                      >
+                                        <EyeIcon className="h-3 w-3 mr-1 inline-block flex-shrink-0" />
+                                        <span className="truncate">
+                                          {ing.url}
+                                        </span>
+                                      </a>
+                                    ) : (
+                                      <span
+                                        className="text-gray-400 flex items-center animate-pulse select-none"
+                                        title="Ingress is currently being reconciled and DNS routing allocated by the cluster. This link will activate automatically once ready."
+                                      >
+                                        <ArrowPathIcon className="h-3 w-3 mr-1 inline-block animate-spin flex-shrink-0" />
+                                        Routing ({ing.host})...
                                       </span>
-                                    </a>
-                                  ) : (
-                                    <span
-                                      className="text-gray-400 flex items-center animate-pulse select-none"
-                                      title="Ingress is currently being reconciled and DNS routing allocated by the cluster. This link will activate automatically once ready."
-                                    >
-                                      <ArrowPathIcon className="h-3 w-3 mr-1 inline-block animate-spin flex-shrink-0" />
-                                      Routing ({ing.host})...
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        <div className="text-xs text-gray-400 truncate">
-                          Folder: applications/{app.folder || app.name}
+                                    )}
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                          <div className="text-xs text-gray-400 truncate">
+                            Folder: applications/{app.folder || app.name}
+                          </div>
                         </div>
                       </div>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex flex-wrap gap-1 max-w-xs">
-                      {app.files.map((file) => (
-                        <span
-                          key={file}
-                          className="px-2 py-0.5 bg-gray-100 border border-gray-200 text-gray-600 rounded text-xs font-mono"
-                        >
-                          {file}
-                        </span>
-                      ))}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap">
-                    <div className="flex flex-col space-y-1">
-                      <div>{getOverallStatusBadge(app.name)}</div>
-                      {(() => {
-                        const stats = getVulnerabilityActionStats(app.name);
-                        const isDeployed = statuses[app.name]?.deployed;
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="flex flex-wrap gap-1 max-w-xs">
+                        {app.files.map((file) => (
+                          <span
+                            key={file}
+                            className="px-2 py-0.5 bg-gray-100 border border-gray-200 text-gray-600 rounded text-xs font-mono"
+                          >
+                            {file}
+                          </span>
+                        ))}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap">
+                      <div className="flex flex-col space-y-1">
+                        <div>{getOverallStatusBadge(app.name)}</div>
+                        {(() => {
+                          const stats = getVulnerabilityActionStats(app.name);
+                          const isDeployed = statuses[app.name]?.deployed;
 
-                        if (!stats.hasReports) {
-                          if (isDeployed) {
-                            return (
-                              <span
-                                className="px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-500 border border-gray-200 flex items-center w-max cursor-pointer hover:bg-gray-200 transition-colors"
-                                onClick={() => handleOpenStatusModal(app.name)}
-                                title="No Trivy vulnerability reports found yet. Scan may be pending or image has not been scanned. Click Manage to view details."
-                              >
-                                <ClockIcon className="h-3.5 w-3.5 mr-1 text-gray-400 inline-block" />
-                                No Audit Report
-                              </span>
-                            );
+                          if (!stats.hasReports) {
+                            if (isDeployed) {
+                              return (
+                                <span
+                                  className="px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-500 border border-gray-200 flex items-center w-max cursor-pointer hover:bg-gray-200 transition-colors"
+                                  onClick={() =>
+                                    handleOpenStatusModal(app.name)
+                                  }
+                                  title="No Trivy vulnerability reports found yet. Scan may be pending or image has not been scanned. Click Manage to view details."
+                                >
+                                  <ClockIcon className="h-3.5 w-3.5 mr-1 text-gray-400 inline-block" />
+                                  No Audit Report
+                                </span>
+                              );
+                            }
+                            return null;
                           }
-                          return null;
-                        }
 
-                        if (stats.actionRequiredCount > 0) {
-                          if (stats.kevCount > 0) {
+                          if (stats.actionRequiredCount > 0) {
+                            if (stats.kevCount > 0) {
+                              return (
+                                <span
+                                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300 flex items-center w-max cursor-pointer hover:bg-purple-200 transition-colors shadow-sm"
+                                  onClick={() =>
+                                    handleOpenStatusModal(app.name)
+                                  }
+                                  title="Active Known Exploitable Vulnerability (KEV) detected! Click Manage to view details."
+                                >
+                                  <ShieldExclamationIcon className="h-3.5 w-3.5 mr-1 text-purple-700 animate-pulse inline-block" />
+                                  Action Required: KEV ({stats.kevCount})
+                                </span>
+                              );
+                            }
+                            if (stats.highEpssCount > 0) {
+                              return (
+                                <span
+                                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-900 border border-rose-300 flex items-center w-max cursor-pointer hover:bg-rose-200 transition-colors shadow-sm"
+                                  onClick={() =>
+                                    handleOpenStatusModal(app.name)
+                                  }
+                                  title="High exploit probability (EPSS >= 10%) detected. Click Manage to view details."
+                                >
+                                  <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-rose-700 inline-block" />
+                                  Action Required: High EPSS (
+                                  {stats.highEpssCount})
+                                </span>
+                              );
+                            }
                             return (
                               <span
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-purple-100 text-purple-900 border border-purple-300 flex items-center w-max cursor-pointer hover:bg-purple-200 transition-colors shadow-sm"
+                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 flex items-center w-max cursor-pointer hover:bg-amber-200 transition-colors shadow-sm"
                                 onClick={() => handleOpenStatusModal(app.name)}
-                                title="Active Known Exploitable Vulnerability (KEV) detected! Click Manage to view details."
+                                title="Actionable critical/high vulnerabilities with available fixes. Click Manage to view details."
                               >
-                                <ShieldExclamationIcon className="h-3.5 w-3.5 mr-1 text-purple-700 animate-pulse inline-block" />
-                                Action Required: KEV ({stats.kevCount})
+                                <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-amber-700 inline-block" />
+                                Action Required ({stats.actionRequiredCount})
                               </span>
                             );
                           }
-                          if (stats.highEpssCount > 0) {
-                            return (
-                              <span
-                                className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-900 border border-rose-300 flex items-center w-max cursor-pointer hover:bg-rose-200 transition-colors shadow-sm"
-                                onClick={() => handleOpenStatusModal(app.name)}
-                                title="High exploit probability (EPSS >= 10%) detected. Click Manage to view details."
-                              >
-                                <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-rose-700 inline-block" />
-                                Action Required: High EPSS ({stats.highEpssCount})
-                              </span>
-                            );
-                          }
+
                           return (
                             <span
-                              className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300 flex items-center w-max cursor-pointer hover:bg-amber-200 transition-colors shadow-sm"
+                              className="px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-600 border border-gray-200 flex items-center w-max cursor-pointer hover:bg-gray-200 transition-colors"
                               onClick={() => handleOpenStatusModal(app.name)}
-                              title="Actionable critical/high vulnerabilities with available fixes. Click Manage to view details."
+                              title="Audit Clean: No active KEV or high EPSS exploit risks found. Click Manage to view details."
                             >
-                              <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-amber-700 inline-block" />
-                              Action Required ({stats.actionRequiredCount})
+                              <ShieldCheckIcon className="h-3.5 w-3.5 mr-1 text-emerald-600 inline-block" />
+                              Audit Clean ({stats.totalCount} Low Risk)
                             </span>
                           );
-                        }
-
-                        return (
+                        })()}
+                        {getAppSecurityWarnings(app.name).length > 0 && (
                           <span
-                            className="px-2 py-0.5 rounded text-[10px] font-medium bg-gray-100 text-gray-600 border border-gray-200 flex items-center w-max cursor-pointer hover:bg-gray-200 transition-colors"
-                            onClick={() => handleOpenStatusModal(app.name)}
-                            title="Audit Clean: No active KEV or high EPSS exploit risks found. Click Manage to view details."
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 flex items-center w-max cursor-pointer hover:bg-amber-100 transition-colors"
+                            onClick={() => handleOpenSecurityModal(app.name)}
+                            title="Click to view security compliance issues & auto-fix configuration"
                           >
-                            <ShieldCheckIcon className="h-3.5 w-3.5 mr-1 text-emerald-600 inline-block" />
-                            Audit Clean ({stats.totalCount} Low Risk)
+                            <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-amber-600 inline-block" />
+                            Security Issues (
+                            {getAppSecurityWarnings(app.name).length})
                           </span>
-                        );
-                      })()}
-                      {getAppSecurityWarnings(app.name).length > 0 && (
-                        <span
-                          className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 flex items-center w-max cursor-pointer hover:bg-amber-100 transition-colors"
-                          onClick={() => handleOpenSecurityModal(app.name)}
-                          title="Click to view security compliance issues & auto-fix configuration"
-                        >
-                          <ExclamationTriangleIcon className="h-3.5 w-3.5 mr-1 text-amber-600 inline-block" />
-                          Security Issues (
-                          {getAppSecurityWarnings(app.name).length})
-                        </span>
-                      )}
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium pr-8">
-                    <div className="flex items-center justify-end space-x-3">
-                      <button
-                        onClick={() => handleOpenStatusModal(app.name)}
-                        disabled={isAppDisabled(app.name)}
-                        className={`inline-flex items-center ${
-                          isAppDisabled(app.name)
-                            ? "text-gray-300 cursor-not-allowed"
-                            : "text-[#004170] hover:text-[#002f54]"
-                        }`}
-                        title="Manage Status"
-                      >
-                        <DocumentMagnifyingGlassIcon className="h-5 w-5 mr-1" />
-                        Manage
-                      </button>
-                      {isAppDisabled(app.name) ? (
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 whitespace-nowrap text-right text-sm font-medium pr-8">
+                      <div className="flex items-center justify-end space-x-3">
                         <button
-                          onClick={() => handleToggleDisableApp(app.name, true)}
-                          className="text-green-600 hover:text-green-900 inline-flex items-center"
-                          title="Enable Application"
+                          onClick={() => handleOpenStatusModal(app.name)}
+                          disabled={isAppDisabled(app.name)}
+                          className={`inline-flex items-center ${
+                            isAppDisabled(app.name)
+                              ? "text-gray-300 cursor-not-allowed"
+                              : "text-[#004170] hover:text-[#002f54]"
+                          }`}
+                          title="Manage Status"
                         >
-                          <CheckCircleIcon className="h-4 w-4 mr-1" />
-                          Enable
+                          <DocumentMagnifyingGlassIcon className="h-5 w-5 mr-1" />
+                          Manage
                         </button>
-                      ) : (
+                        {isAppDisabled(app.name) ? (
+                          <button
+                            onClick={() =>
+                              handleToggleDisableApp(app.name, true)
+                            }
+                            className="text-green-600 hover:text-green-900 inline-flex items-center"
+                            title="Enable Application"
+                          >
+                            <CheckCircleIcon className="h-4 w-4 mr-1" />
+                            Enable
+                          </button>
+                        ) : (
+                          <button
+                            onClick={() =>
+                              handleToggleDisableApp(app.name, false)
+                            }
+                            className="text-orange-600 hover:text-orange-900 inline-flex items-center"
+                            title="Disable Application"
+                          >
+                            <XMarkIcon className="h-4 w-4 mr-1" />
+                            Disable
+                          </button>
+                        )}
                         <button
-                          onClick={() =>
-                            handleToggleDisableApp(app.name, false)
-                          }
-                          className="text-orange-600 hover:text-orange-900 inline-flex items-center"
-                          title="Disable Application"
+                          onClick={() => handleOpenEditModal(app.name)}
+                          className="text-indigo-600 hover:text-indigo-900 inline-flex items-center"
+                          title="Edit YAML config"
                         >
-                          <XMarkIcon className="h-4 w-4 mr-1" />
-                          Disable
+                          <PencilIcon className="h-4 w-4 mr-1" />
+                          Edit
                         </button>
-                      )}
-                      <button
-                        onClick={() => handleOpenEditModal(app.name)}
-                        className="text-indigo-600 hover:text-indigo-900 inline-flex items-center"
-                        title="Edit YAML config"
-                      >
-                        <PencilIcon className="h-4 w-4 mr-1" />
-                        Edit
-                      </button>
-                      <button
-                        onClick={() => handleDeleteApp(app.name)}
-                        className="text-red-600 hover:text-red-900 inline-flex items-center"
-                        title="Delete Application"
-                      >
-                        <TrashIcon className="h-4 w-4 mr-1" />
-                        Delete
-                      </button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                        <button
+                          onClick={() => handleDeleteApp(app.name)}
+                          className="text-red-600 hover:text-red-900 inline-flex items-center"
+                          title="Delete Application"
+                        >
+                          <TrashIcon className="h-4 w-4 mr-1" />
+                          Delete
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* 1. Modal: Create / Edit Application */}
@@ -2318,13 +2327,20 @@ const ApplicationsView: React.FC = () => {
                       <div className="mt-0.5 text-amber-800 leading-relaxed">
                         The manifest specifies namespace{" "}
                         <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono font-bold">
-                          {statuses[selectedAppName].namespaceWarning!.configured}
+                          {
+                            statuses[selectedAppName].namespaceWarning!
+                              .configured
+                          }
                         </code>
                         , but the target workspace namespace is{" "}
                         <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono font-bold">
                           {statuses[selectedAppName].namespaceWarning!.expected}
                         </code>
-                        . Please update or remove <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">metadata.namespace</code> in deployment.yaml.
+                        . Please update or remove{" "}
+                        <code className="bg-amber-100 px-1.5 py-0.5 rounded font-mono">
+                          metadata.namespace
+                        </code>{" "}
+                        in deployment.yaml.
                       </div>
                     </div>
                   </div>
@@ -2748,8 +2764,7 @@ const ApplicationsView: React.FC = () => {
                                                     ? "bg-red-100 text-red-800"
                                                     : v.severity === "HIGH"
                                                       ? "bg-orange-100 text-orange-800"
-                                                      : v.severity ===
-                                                          "MEDIUM"
+                                                      : v.severity === "MEDIUM"
                                                         ? "bg-yellow-100 text-yellow-800"
                                                         : "bg-blue-100 text-blue-800"
                                                 }`}

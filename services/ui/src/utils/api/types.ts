@@ -127,6 +127,7 @@ export interface OperationMetricItem {
   memory_request?: string | null;
   memory_limit?: string | null;
   gpu_limit?: string | null;
+  details_json?: string;
 }
 
 export interface CertificateHealthItem {
@@ -150,8 +151,10 @@ export interface ResourceSpikeItem {
 export interface OperationsDailyHistoryItem {
   date: string;
   label: string;
+  timestamp?: number;
   activePods: number;
   errorCount: number;
+  totalLogErrors?: number;
   restartCount: number;
   cpuCores: number;
   memoryMb: number;
@@ -159,6 +162,7 @@ export interface OperationsDailyHistoryItem {
   unreadyContainers?: number;
   podImages?: Record<string, string>;
   totalEgressBytes?: number;
+  networkEgressBytes?: number;
   podEgress?: Record<string, number>;
   vulnerabilities: {
     critical: number;
@@ -166,7 +170,7 @@ export interface OperationsDailyHistoryItem {
     medium: number;
     low: number;
   };
-  source: string;
+  source?: string;
 }
 
 export interface OperationsTelemetryResponse {
@@ -190,29 +194,61 @@ export interface OperationsTelemetryResponse {
   certificates?: CertificateHealthItem[];
   resourceSpikes?: ResourceSpikeItem[];
   trends?: {
-    hourlyLogErrors: {
-      points: Array<{ time: string; timestamp: number; [podName: string]: any }>;
+    hourlyLogErrors?: {
+      points: Array<{
+        time: string;
+        timestamp: number;
+        [podName: string]: any;
+      }>;
       pods: string[];
     };
     latencyTrend?: {
-      points: Array<{ time: string; timestamp: number; avgLatency?: number; [serviceName: string]: any }>;
+      points: Array<{
+        time: string;
+        timestamp: number;
+        avgLatency?: number;
+        [serviceName: string]: any;
+      }>;
       services: string[];
     };
     egressTrend?: {
-      points: Array<{ time: string; timestamp: number; totalEgressBytes?: number; [workload: string]: any }>;
+      points: Array<{
+        time: string;
+        timestamp: number;
+        totalEgressBytes?: number;
+        [workload: string]: any;
+      }>;
       workloads: string[];
     };
-    dailyHistory: OperationsDailyHistoryItem[];
+    dailyHistory?: OperationsDailyHistoryItem[];
     dailyLogErrors?: {
-      points: Array<{ time: string; date?: string; timestamp: number; totalErrors: number; [pod: string]: any }>;
+      points: Array<{
+        time: string;
+        date?: string;
+        timestamp: number;
+        totalErrors: number;
+        [pod: string]: any;
+      }>;
       pods: string[];
     };
     dailyLatency?: {
-      points: Array<{ time: string; date?: string; timestamp: number; avgLatency: number; [service: string]: any }>;
+      points: Array<{
+        time: string;
+        date?: string;
+        timestamp: number;
+        avgLatency: number;
+        [service: string]: any;
+      }>;
       services: string[];
     };
     dailyEgress?: {
-      points: Array<{ time: string; date?: string; timestamp: number; totalEgressBytes: number; [workload: string]: any }>;
+      points: Array<{
+        time: string;
+        date?: string;
+        timestamp: number;
+        totalEgressBytes: number;
+        [workload: string]: any;
+      }>;
       workloads: string[];
     };
     jupyterSessions?: {
@@ -293,6 +329,24 @@ export interface OperationsReportResponse {
   };
 }
 
+export interface AnalyticsReportResponse {
+  markdown: string;
+  html?: string;
+  metadata: {
+    quarter: string;
+    generatedAt: string;
+    namespace: string;
+    totalRequests: number;
+    activeApps: number;
+    stacSearches: number;
+    stacCollectionItems?: number;
+    stacSingleItem?: number;
+    stacCollectionMetadata?: number;
+    stacCollectionsList?: number;
+    stacMutations: number;
+  };
+}
+
 export interface ClearColdStorageResponse {
   success: boolean;
   coldStorageConfigured?: boolean;
@@ -325,11 +379,20 @@ export interface StacAccessStats {
     status4xx: number;
     status5xx: number;
   }>;
-  topCollections: Array<{ collection: string; requests: number }>;
+  topCollections: Array<{
+    collection: string;
+    requests: number;
+    count?: number;
+  }>;
   topClients: Array<{ client: string; requests: number }>;
   httpMethods: Array<{ method: string; count: number }>;
   topPaths: Array<{ method: string; path: string; requests: number }>;
-  errors: Array<{ status: number; method: string; path: string; requests: number }>;
+  errors: Array<{
+    status: number;
+    method: string;
+    path: string;
+    requests: number;
+  }>;
 }
 
 export interface AnalyticsMetricItem {
@@ -350,20 +413,20 @@ export interface AnalyticsMetricItem {
 export interface AnalyticsDailyHistoryItem {
   date: string;
   label: string;
-  timestamp: number;
+  timestamp?: number;
   totalRequests: number;
-  byAppType: Record<string, number>;
+  byAppType?: Record<string, number>;
   stac?: {
     searches: number;
-    creates: number;
-    updates: number;
-    deletes: number;
-    totalMutations: number;
+    creates?: number;
+    updates?: number;
+    deletes?: number;
+    totalMutations?: number;
     collectionItems?: number;
     singleItem?: number;
     collectionMetadata?: number;
     collectionsList?: number;
-    collections: Record<string, number>;
+    collections?: Record<string, number>;
   };
   titiler?: {
     renders: number;
@@ -373,18 +436,21 @@ export interface AnalyticsDailyHistoryItem {
     queries: number;
     collections: Record<string, number>;
   };
-  source: string;
+  source?: string;
 }
 
 export interface AnalyticsTelemetryResponse {
   summary: {
     totalRequests: number;
     activeApps: number;
-    byAppType: Record<string, {
-      app_type: string;
-      total_requests: number;
-      endpoints: Record<string, number>;
-    }>;
+    byAppType: Record<
+      string,
+      {
+        app_type: string;
+        total_requests: number;
+        endpoints: Record<string, number>;
+      }
+    >;
   };
   items: AnalyticsMetricItem[];
   deployedServices?: {
@@ -393,6 +459,7 @@ export interface AnalyticsTelemetryResponse {
     tipg: boolean;
     matomo: boolean;
     workspaceUi: boolean;
+    fileBrowser?: boolean;
     eoapi: boolean;
   };
   trends?: {
@@ -439,12 +506,20 @@ export interface AnalyticsTelemetryResponse {
     };
     stacAnalytics?: StacAccessStats;
     titilerAnalytics?: {
-      overview: { totalRenders: number; avgReqPerMin: number; activeLayers: number };
+      overview: {
+        totalRenders: number;
+        avgReqPerMin: number;
+        activeLayers: number;
+      };
       timeseries: Array<{ time: string; timestamp: number; renders: number }>;
       topLayers: Array<{ layer: string; count: number }>;
     };
     tipgAnalytics?: {
-      overview: { totalQueries: number; avgReqPerMin: number; activeCollections: number };
+      overview: {
+        totalQueries: number;
+        avgReqPerMin: number;
+        activeCollections: number;
+      };
       timeseries: Array<{ time: string; timestamp: number; queries: number }>;
       topCollections: Array<{ collection: string; count: number }>;
     };

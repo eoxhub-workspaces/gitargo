@@ -207,9 +207,14 @@ const ListView: React.FC = () => {
 
             setMetadata((prev) => ({
               ...prev,
-              [wf.path]: { kind, schedule, entrypoint, hasExecute }
+              [wf.path]: {
+                kind,
+                schedule: schedule || undefined,
+                entrypoint: entrypoint || undefined,
+                hasExecute
+              }
             }));
-          } catch (err) {
+          } catch {
             setMetadata((prev) => ({
               ...prev,
               [wf.path]: { kind: "Unknown" }

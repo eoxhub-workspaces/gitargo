@@ -1,11 +1,11 @@
 import React from "react";
 
-interface ISpinnerProps {
-  className: string;
+export interface ISpinnerProps {
+  className?: string;
 }
 
 const Spinner = (props: ISpinnerProps) => {
-  const { className } = props;
+  const { className = "" } = props;
 
   return (
     <svg

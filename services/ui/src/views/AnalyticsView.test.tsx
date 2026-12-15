@@ -55,9 +55,14 @@ test("renders Analytics Dashboard with applications usage statistics", async () 
 
   expect(screen.getByText(/Service Access Tracking/i)).toBeInTheDocument();
   expect(screen.getAllByText(/1,250/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/eoAPI Geospatial Services Suite/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/eoAPI Geospatial Services Suite/i)
+  ).toBeInTheDocument();
   await waitFor(() => {
-    expect(screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i)
+        .length
+    ).toBeGreaterThan(0);
   });
 });
 
@@ -81,16 +86,24 @@ test("handles Clear Historic Data confirmation modal in AnalyticsView", async ()
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   const clearBtn = screen.getByRole("button", { name: /Clear Historic Data/i });
   expect(clearBtn).toBeEnabled();
   clearBtn.click();
 
-  expect(await screen.findByText(/Confirm Historic Analytics Deletion/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/s3:\/\/test-bucket\/telemetry\/analytics\//i).length).toBeGreaterThan(0);
+  expect(
+    await screen.findByText(/Confirm Historic Analytics Deletion/i)
+  ).toBeInTheDocument();
+  expect(
+    screen.getAllByText(/s3:\/\/test-bucket\/telemetry\/analytics\//i).length
+  ).toBeGreaterThan(0);
 
-  const confirmBtn = screen.getByRole("button", { name: /Yes, Delete & Re-sync/i });
+  const confirmBtn = screen.getByRole("button", {
+    name: /Yes, Delete & Re-sync/i
+  });
   confirmBtn.click();
 
   await waitFor(() => {
@@ -99,18 +112,21 @@ test("handles Clear Historic Data confirmation modal in AnalyticsView", async ()
 });
 
 test("opens Quarterly Analytics Report modal and generates on-demand", async () => {
-  const reportSpy = vi.spyOn(api, "getAnalyticsQuarterlyReport").mockResolvedValue({
-    markdown: "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
-    metadata: {
-      quarter: "Q4 2026",
-      generatedAt: new Date().toISOString(),
-      namespace: "default",
-      totalRequests: 100,
-      activeApps: 1,
-      stacSearches: 20,
-      stacMutations: 5
-    }
-  });
+  const reportSpy = vi
+    .spyOn(api, "getAnalyticsQuarterlyReport")
+    .mockResolvedValue({
+      markdown:
+        "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
+      metadata: {
+        quarter: "Q4 2026",
+        generatedAt: new Date().toISOString(),
+        namespace: "default",
+        totalRequests: 100,
+        activeApps: 1,
+        stacSearches: 20,
+        stacMutations: 5
+      }
+    });
 
   render(
     <Router>
@@ -118,16 +134,22 @@ test("opens Quarterly Analytics Report modal and generates on-demand", async () 
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   const reportBtn = screen.getByRole("button", { name: /Quarterly Report/i });
   reportBtn.click();
 
-  expect(await screen.findByText(/Quarterly Analytics & Service Usage Report/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Quarterly Analytics & Service Usage Report/i)
+  ).toBeInTheDocument();
   // On-demand: not generated until clicked
   expect(reportSpy).not.toHaveBeenCalled();
 
-  const generateBtn = screen.getAllByRole("button", { name: /Generate Report/i })[0];
+  const generateBtn = screen.getAllByRole("button", {
+    name: /Generate Report/i
+  })[0];
   generateBtn.click();
 
   await waitFor(() => {
@@ -140,7 +162,13 @@ test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card"
     summary: {
       totalRequests: 50,
       activeApps: 1,
-      byAppType: { "eoapi-stac": { app_type: "eoapi-stac", total_requests: 50, endpoints: {} } }
+      byAppType: {
+        "eoapi-stac": {
+          app_type: "eoapi-stac",
+          total_requests: 50,
+          endpoints: {}
+        }
+      }
     },
     items: [
       {
@@ -162,7 +190,15 @@ test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card"
       dailyHistory: [],
       stacMutations: {
         points: [
-          { time: "01.12", timestamp: Date.now(), searches: 10, creates: 5, updates: 2, deletes: 0, totalMutations: 7 }
+          {
+            time: "01.12",
+            timestamp: Date.now(),
+            searches: 10,
+            creates: 5,
+            updates: 2,
+            deletes: 0,
+            totalMutations: 7
+          }
         ]
       },
       topCollections: [{ collection: "sentinel-2", count: 5 }]
@@ -176,13 +212,19 @@ test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card"
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   // Click on Collection Mutations card
   const mutationsCard = screen.getByText(/30-Day Trend & Evolution/i);
   mutationsCard.click();
 
-  expect(await screen.findByText(/STAC Catalog Mutations & Searches \(30-Day Evolution\)/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(
+      /STAC Catalog Mutations & Searches \(30-Day Evolution\)/i
+    )
+  ).toBeInTheDocument();
   expect(screen.getByText(/Daily Operations Timeline/i)).toBeInTheDocument();
 });
 
@@ -191,7 +233,13 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
     summary: {
       totalRequests: 85,
       activeApps: 1,
-      byAppType: { "workspace-ui": { app_type: "workspace-ui", total_requests: 85, endpoints: {} } }
+      byAppType: {
+        "workspace-ui": {
+          app_type: "workspace-ui",
+          total_requests: 85,
+          endpoints: {}
+        }
+      }
     },
     items: [
       {
@@ -206,7 +254,10 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
         event_category: "public_file_share",
         event_action: "presign",
         event_name: "public/README.txt",
-        details_json: JSON.stringify({ bucket: "hub-test-ws1-xbucket", key: "public/README.txt" })
+        details_json: JSON.stringify({
+          bucket: "hub-test-ws1-xbucket",
+          key: "public/README.txt"
+        })
       },
       {
         timestamp: Date.now(),
@@ -220,7 +271,10 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
         event_category: "public_file_share",
         event_action: "presign",
         event_name: "public/data.nc",
-        details_json: JSON.stringify({ bucket: "hub-test-ws1-xbucket", key: "public/data.nc" })
+        details_json: JSON.stringify({
+          bucket: "hub-test-ws1-xbucket",
+          key: "public/data.nc"
+        })
       }
     ],
     trends: {
@@ -229,7 +283,15 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
       topCollections: [],
       fileBrowser: {
         totalPresigned: 85,
-        points: [{ time: "02.12", date: "2026-12-02", timestamp: Date.now(), downloads: 85, uniqueFiles: 2 }],
+        points: [
+          {
+            time: "02.12",
+            date: "2026-12-02",
+            timestamp: Date.now(),
+            downloads: 85,
+            uniqueFiles: 2
+          }
+        ],
         topFiles: [{ key: "public/README.txt", count: 55 }]
       }
     },
@@ -242,9 +304,13 @@ test("renders S3 File Browser presigned downloads and most accessed file", async
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
-  expect(screen.getByText(/S3 File Browser & Public Downloads/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/S3 File Browser & Public Downloads/i)
+  ).toBeInTheDocument();
   expect(screen.getByText(/Downloads:/i)).toBeInTheDocument();
   expect(screen.getAllByText(/85/i).length).toBeGreaterThan(0);
   expect(screen.getAllByText(/README\.txt/i).length).toBeGreaterThan(0);
@@ -263,10 +329,14 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   // Initially collapsed with "Inactive in this workspace"
-  expect(screen.getAllByText(/Inactive in this workspace/i).length).toBeGreaterThan(0);
+  expect(
+    screen.getAllByText(/Inactive in this workspace/i).length
+  ).toBeGreaterThan(0);
   expect(screen.getAllByText(/Click to expand/i).length).toBeGreaterThan(0);
 
   // Click to expand eoAPI
@@ -275,19 +345,35 @@ test("eoAPI block collapses when inactive and expands on click", async () => {
 
   // Now shows the suite details and a Collapse button
   expect(await screen.findByText(/Collapse/i)).toBeInTheDocument();
-  expect(screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i).length).toBeGreaterThan(0);
+  expect(
+    screen.getAllByText(/(?:Not Deployed|Online \(Idle\)|Not Running)/i).length
+  ).toBeGreaterThan(0);
 
   // Click to expand Matomo if second button exists
   if (expandBtns[1]) {
     expandBtns[1].click();
-    expect(await screen.findByText(/Matomo Analytics Not Configured/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Matomo Analytics Not Configured/i)
+    ).toBeInTheDocument();
   }
-  expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)
+  ).toBeInTheDocument();
 });
 
 test("renders active Matomo section with 30-day activity chart and dual ranking tables", async () => {
   vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
-    summary: { totalRequests: 550, activeApps: 1, byAppType: { "matomo-spa": { total_requests: 550, endpoints: {} } } },
+    summary: {
+      totalRequests: 550,
+      activeApps: 1,
+      byAppType: {
+        "matomo-spa": {
+          app_type: "matomo-spa",
+          total_requests: 550,
+          endpoints: {}
+        }
+      }
+    },
     items: [
       {
         timestamp: Date.now(),
@@ -328,8 +414,24 @@ test("renders active Matomo section with 30-day activity chart and dual ranking 
         totalEvents: 140,
         totalUniqueVisitors: 85,
         points: [
-          { time: "01.12", date: "2026-12-01", timestamp: Date.now() - 86400000, visits: 120, pageviews: 450, uniqueVisitors: 40, events: 60 },
-          { time: "02.12", date: "2026-12-02", timestamp: Date.now(), visits: 130, pageviews: 440, uniqueVisitors: 45, events: 80 }
+          {
+            time: "01.12",
+            date: "2026-12-01",
+            timestamp: Date.now() - 86400000,
+            visits: 120,
+            pageviews: 450,
+            uniqueVisitors: 40,
+            events: 60
+          },
+          {
+            time: "02.12",
+            date: "2026-12-02",
+            timestamp: Date.now(),
+            visits: 130,
+            pageviews: 440,
+            uniqueVisitors: 45,
+            events: 80
+          }
         ],
         topPages: [
           { url: "/workflows", hits: 520 },
@@ -350,21 +452,27 @@ test("renders active Matomo section with 30-day activity chart and dual ranking 
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
-  expect(screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Web Analytics & User Events \(Matomo SPA\)/i)
+  ).toBeInTheDocument();
   expect(screen.getByText(/Active Tracking/i)).toBeInTheDocument();
   expect(screen.getByText(/Visits:/i)).toBeInTheDocument();
   expect(screen.getByText(/Pageviews:/i)).toBeInTheDocument();
   expect(screen.getByText(/Unique Visitors:/i)).toBeInTheDocument();
   expect(screen.getByText(/Top Visited Pages \/ Paths/i)).toBeInTheDocument();
   expect(screen.getAllByText(/\/workflows/i).length).toBeGreaterThan(0);
-  expect(screen.getByText(/Top Custom (?:Client )?Events/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/Top Custom (?:Client )?Events/i)
+  ).toBeInTheDocument();
   expect(screen.getAllByText(/WorkflowSubmission/i).length).toBeGreaterThan(0);
 });
 
 test("toggles STAC access time range between 24h and 30d", async () => {
-  const getAnalyticsSpy = vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
+  vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
     summary: { totalRequests: 100, activeApps: 1, byAppType: {} },
     items: [],
     trends: {
@@ -396,11 +504,29 @@ test("toggles STAC access time range between 24h and 30d", async () => {
             status5xx: 0
           }
         ],
-        topCollections: [{ collection: "noaa-emergency-response", requests: 35 }],
+        topCollections: [
+          { collection: "noaa-emergency-response", requests: 35 }
+        ],
         topClients: [{ client: "144.208.202.81", requests: 50 }],
-        httpMethods: [{ method: "GET", count: 70 }, { method: "POST", count: 10 }],
-        topPaths: [{ method: "GET", path: "/stac/collections/noaa-emergency-response/items", requests: 20 }],
-        errors: [{ status: 404, method: "GET", path: "/stac/collections/bad", requests: 2 }]
+        httpMethods: [
+          { method: "GET", count: 70 },
+          { method: "POST", count: 10 }
+        ],
+        topPaths: [
+          {
+            method: "GET",
+            path: "/stac/collections/noaa-emergency-response/items",
+            requests: 20
+          }
+        ],
+        errors: [
+          {
+            status: 404,
+            method: "GET",
+            path: "/stac/collections/bad",
+            requests: 2
+          }
+        ]
       }
     },
     timestamp: new Date().toISOString()
@@ -412,7 +538,9 @@ test("toggles STAC access time range between 24h and 30d", async () => {
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   const btns24h = screen.getAllByRole("button", { name: /^24h$/i });
   const btns30d = screen.getAllByRole("button", { name: /^30d$/i });
@@ -434,7 +562,12 @@ test("switches in-place metric view when clicking a STAC metric chip", async () 
     items: [],
     trends: {
       dailyHistory: [
-        { label: "01.12", date: "2026-12-01", totalRequests: 50, stac: { searches: 15 } }
+        {
+          label: "01.12",
+          date: "2026-12-01",
+          totalRequests: 50,
+          stac: { searches: 15 }
+        }
       ],
       stacMutations: { points: [] },
       topCollections: [],
@@ -464,7 +597,9 @@ test("switches in-place metric view when clicking a STAC metric chip", async () 
     </Router>
   );
 
-  await screen.findByRole("heading", { name: /Workspace Analytics Dashboard/i });
+  await screen.findByRole("heading", {
+    name: /Workspace Analytics Dashboard/i
+  });
 
   // Find the 'Avg Rate:' button and click it
   const avgRateBtn = (await screen.findByText(/Avg Rate:/i)).closest("button");

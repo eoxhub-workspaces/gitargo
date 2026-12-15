@@ -74,18 +74,24 @@ test("renders Operations Dashboard with summary and opens modals on card click",
 
   // Click on Workload Health card to open the Pods modal
   fireEvent.click(screen.getByText(/Inspect pods status/i));
-  expect(await screen.findByText(/Workload Fleet Inventory & Health/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Workload Fleet Inventory & Health/i)
+  ).toBeInTheDocument();
   expect(screen.getByText(/eoapi-stac-pod/i)).toBeInTheDocument();
 
   // Close modal and click on Crash Sentinel card
   fireEvent.click(screen.getByRole("button", { name: "" })); // close button
   fireEvent.click(screen.getByText(/View crash diagnostics & restarts/i));
-  expect(await screen.findByText(/Crash Sentinel & Incident Diagnostics/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Crash Sentinel & Incident Diagnostics/i)
+  ).toBeInTheDocument();
 
   // Close modal and click on TLS Certificates card
   fireEvent.click(screen.getByRole("button", { name: "" })); // close button
   fireEvent.click(screen.getByText(/View certificates/i));
-  expect(await screen.findByText(/Ingress SSL\/TLS Certificates Health/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Ingress SSL\/TLS Certificates Health/i)
+  ).toBeInTheDocument();
   expect(screen.getByText(/test-cert/i)).toBeInTheDocument();
 });
 
@@ -128,12 +134,22 @@ test("handles Clear Historic Data confirmation modal and triggers deletion", asy
   // Click clear button to open warning modal
   fireEvent.click(clearBtn);
 
-  expect(await screen.findByText(/Confirm Historic Telemetry Deletion/i)).toBeInTheDocument();
-  expect(screen.getByText(/Are you sure you want to delete historical telemetry on S3\?/i)).toBeInTheDocument();
-  expect(screen.getByText(/s3:\/\/test-telemetry-bucket\/telemetry\//i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Confirm Historic Telemetry Deletion/i)
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      /Are you sure you want to delete historical telemetry on S3\?/i
+    )
+  ).toBeInTheDocument();
+  expect(
+    screen.getByText(/s3:\/\/test-telemetry-bucket\/telemetry\//i)
+  ).toBeInTheDocument();
 
   // Click confirm button
-  const confirmBtn = screen.getByRole("button", { name: /Yes, Delete & Re-sync/i });
+  const confirmBtn = screen.getByRole("button", {
+    name: /Yes, Delete & Re-sync/i
+  });
   fireEvent.click(confirmBtn);
 
   await waitFor(() => {
@@ -142,20 +158,23 @@ test("handles Clear Historic Data confirmation modal and triggers deletion", asy
 });
 
 test("opens Quarterly Report modal and displays generated markdown preview", async () => {
-  const reportSpy = vi.spyOn(api, "getOperationsQuarterlyReport").mockResolvedValue({
-    markdown: "# GitArgo Workspace Operations & Reliability Report\n\n**Report Period:** Q4 2026\n\n## 1. Executive Summary\n",
-    metadata: {
-      quarter: "Q4 2026",
-      generatedAt: new Date().toISOString(),
-      namespace: "default",
-      healthStatus: "Nominal",
-      availabilityPercent: "100.0",
-      totalPods: 1,
-      failingPodsCount: 0,
-      expiringCertsCount: 0,
-      criticalVulnsCount: 0
-    }
-  });
+  const reportSpy = vi
+    .spyOn(api, "getOperationsQuarterlyReport")
+    .mockResolvedValue({
+      markdown:
+        "# GitArgo Workspace Operations & Reliability Report\n\n**Report Period:** Q4 2026\n\n## 1. Executive Summary\n",
+      metadata: {
+        quarter: "Q4 2026",
+        generatedAt: new Date().toISOString(),
+        namespace: "default",
+        healthStatus: "Nominal",
+        availabilityPercent: "100.0",
+        totalPods: 1,
+        failingPodsCount: 0,
+        expiringCertsCount: 0,
+        criticalVulnsCount: 0
+      }
+    });
 
   render(
     <Router>
@@ -168,12 +187,16 @@ test("opens Quarterly Report modal and displays generated markdown preview", asy
   const reportBtn = screen.getByRole("button", { name: /Quarterly Report/i });
   fireEvent.click(reportBtn);
 
-  expect(await screen.findByText(/Quarterly Operations & Reliability Report/i)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/Quarterly Operations & Reliability Report/i)
+  ).toBeInTheDocument();
   // On-demand: reportSpy should NOT have been called yet until Generate is clicked
   expect(reportSpy).not.toHaveBeenCalled();
 
   // Click Generate Report button inside the modal
-  const generateBtn = screen.getAllByRole("button", { name: /Generate Report/i })[0];
+  const generateBtn = screen.getAllByRole("button", {
+    name: /Generate Report/i
+  })[0];
   fireEvent.click(generateBtn);
 
   await waitFor(() => {
@@ -182,12 +205,16 @@ test("opens Quarterly Report modal and displays generated markdown preview", asy
 
   // Verify preview content
   expect(await screen.findByText(/Executive Summary/i)).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Copy to Clipboard/i })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /Download \.md/i })).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /Copy to Clipboard/i })
+  ).toBeInTheDocument();
+  expect(
+    screen.getByRole("button", { name: /Download \.md/i })
+  ).toBeInTheDocument();
 });
 
 test("toggles error log range between 24h and 30d", async () => {
-  const getSpy = vi.spyOn(api, "getOperationsTelemetry").mockResolvedValue({
+  vi.spyOn(api, "getOperationsTelemetry").mockResolvedValue({
     summary: {
       totalPods: 1,
       runningPods: 1,
@@ -267,7 +294,9 @@ test("renders JupyterLab user sessions section with active worker pods", async (
 
   await screen.findByRole("heading", { name: /Operations Dashboard/i });
 
-  expect(screen.getByText(/JupyterLab User Sessions \(JupyterHub\)/i)).toBeInTheDocument();
+  expect(
+    screen.getByText(/JupyterLab User Sessions \(JupyterHub\)/i)
+  ).toBeInTheDocument();
   expect(screen.getByText(/1 Active Session/i)).toBeInTheDocument();
   expect(screen.getByText("daniel")).toBeInTheDocument();
   expect(screen.getByText(/jupyter-daniel-worker/i)).toBeInTheDocument();

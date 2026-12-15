@@ -6,7 +6,7 @@ import "@testing-library/jest-dom";
 import { vi } from "vitest";
 
 // Polyfill ResizeObserver for recharts ResponsiveContainer in jsdom
-global.ResizeObserver = class ResizeObserver {
+(globalThis as any).ResizeObserver = class ResizeObserver {
   observe() {}
   unobserve() {}
   disconnect() {}
@@ -58,7 +58,8 @@ vi.mock("./utils/api", async (importOriginal) => {
       rearchived: true
     }),
     getOperationsQuarterlyReport: vi.fn().mockResolvedValue({
-      markdown: "# GitArgo Workspace Operations & Reliability Report\n\n**Report Period:** Q4 2026\n",
+      markdown:
+        "# GitArgo Workspace Operations & Reliability Report\n\n**Report Period:** Q4 2026\n",
       metadata: {
         quarter: "Q4 2026",
         generatedAt: new Date().toISOString(),
@@ -72,7 +73,8 @@ vi.mock("./utils/api", async (importOriginal) => {
       }
     }),
     getAnalyticsQuarterlyReport: vi.fn().mockResolvedValue({
-      markdown: "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
+      markdown:
+        "# GitArgo Workspace Analytics & Service Access Report\n\n**Report Period:** Q4 2026\n",
       metadata: {
         quarter: "Q4 2026",
         generatedAt: new Date().toISOString(),

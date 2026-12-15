@@ -77,7 +77,8 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
   borderClassName = "border-gray-200"
 }) => {
   const [internalCollapsed, setInternalCollapsed] = useState(initialCollapsed);
-  const isCollapsed = controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
+  const isCollapsed =
+    controlledCollapsed !== undefined ? controlledCollapsed : internalCollapsed;
 
   const toggleCollapse = () => {
     const next = !isCollapsed;
@@ -90,20 +91,30 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
   };
 
   return (
-    <div className={`bg-white rounded-xl border shadow-2xs transition-all ${borderClassName} ${className}`}>
+    <div
+      className={`bg-white rounded-xl border shadow-2xs transition-all ${borderClassName} ${className}`}
+    >
       {/* Card Header */}
       <div className="flex items-center justify-between p-4">
         <div className="flex items-center space-x-2.5 min-w-0">
           {icon ? (
-            <div className="p-1.5 rounded-lg text-white" style={{ backgroundColor: iconColor }}>
+            <div
+              className="p-1.5 rounded-lg text-white"
+              style={{ backgroundColor: iconColor }}
+            >
               {icon}
             </div>
           ) : (
-            <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: iconColor }} />
+            <span
+              className="w-2.5 h-2.5 rounded-full shrink-0"
+              style={{ backgroundColor: iconColor }}
+            />
           )}
           <div className="min-w-0">
             <div className="flex items-center space-x-2 flex-wrap gap-y-1">
-              <h3 className="text-sm font-bold text-gray-900 truncate">{title}</h3>
+              <h3 className="text-sm font-bold text-gray-900 truncate">
+                {title}
+              </h3>
               {badge && (
                 <span
                   className={`text-[10px] font-semibold px-2 py-0.5 rounded border ${
@@ -114,11 +125,27 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
                 </span>
               )}
             </div>
-            {subtitle && <p className="text-xs text-gray-500 truncate mt-0.5">{subtitle}</p>}
+            {subtitle && (
+              <p className="text-xs text-gray-500 truncate mt-0.5">
+                {subtitle}
+              </p>
+            )}
           </div>
         </div>
 
         <div className="flex items-center space-x-2 shrink-0 ml-2">
+          {summaryCount !== undefined && (
+            <div className="hidden sm:block text-right mr-2">
+              <span className="text-sm font-bold text-gray-900">
+                {summaryCount}
+              </span>
+              {summaryLabel && (
+                <span className="text-xs text-gray-400 ml-1">
+                  {summaryLabel}
+                </span>
+              )}
+            </div>
+          )}
           <button
             type="button"
             onClick={toggleCollapse}
@@ -126,7 +153,11 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
             title={isCollapsed ? `Expand ${title}` : `Collapse ${title}`}
             aria-expanded={!isCollapsed}
           >
-            {isCollapsed ? <ChevronDownIcon className="h-4 w-4" /> : <ChevronUpIcon className="h-4 w-4" />}
+            {isCollapsed ? (
+              <ChevronDownIcon className="h-4 w-4" />
+            ) : (
+              <ChevronUpIcon className="h-4 w-4" />
+            )}
           </button>
         </div>
       </div>
@@ -154,17 +185,27 @@ export const MetricChartCard: React.FC<MetricChartCardProps> = ({
                         }`}
                         title={`Display ${m.label} on chart`}
                       >
-                        <span className={isActive ? "text-gray-700 font-semibold" : "text-gray-500"}>
+                        <span
+                          className={
+                            isActive
+                              ? "text-gray-700 font-semibold"
+                              : "text-gray-500"
+                          }
+                        >
                           {m.label}:
                         </span>
                         <span
                           className="font-bold"
-                          style={{ color: isActive ? (m.color || iconColor) : undefined }}
+                          style={{
+                            color: isActive ? m.color || iconColor : undefined
+                          }}
                         >
                           {m.value}
                         </span>
                         {m.sublabel && (
-                          <span className="text-[10px] text-gray-400">({m.sublabel})</span>
+                          <span className="text-[10px] text-gray-400">
+                            ({m.sublabel})
+                          </span>
                         )}
                       </button>
                     );
