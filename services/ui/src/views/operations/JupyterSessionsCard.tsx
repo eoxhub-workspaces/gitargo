@@ -147,28 +147,28 @@ export const JupyterSessionsCard: React.FC<JupyterSessionsCardProps> = ({
   const jupyterMetrics = [
     {
       id: "sessions",
-      label: "Sessions:",
+      label: "Sessions",
       value: displayJupyterSessions.toString(),
       sublabel: timeRange === "30d" ? "30d peak users" : "active pods",
       color: "#4f46e5"
     },
     {
       id: "cpu",
-      label: "CPU (Alloc / Used):",
+      label: "CPU (Alloc / Used)",
       value: displayJupyterCpuText,
       sublabel: "cores allocated",
       color: "#0284c7"
     },
     {
       id: "mem",
-      label: "RAM (Alloc / Used):",
+      label: "RAM (Alloc / Used)",
       value: displayJupyterMemText,
       sublabel: "memory allocated",
       color: "#7c3aed"
     },
     {
       id: "all",
-      label: "Reserved & Used:",
+      label: "Reserved & Used",
       value: "Side-by-Side",
       sublabel: "resource comparison",
       color: "#6366f1"

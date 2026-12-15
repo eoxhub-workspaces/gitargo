@@ -80,9 +80,35 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
       }
 
       const cpuSec = parseDurationSec(wf.status?.resourcesDuration?.cpu);
-      const memByteSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+      const rawMemSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+      // Argo stores memory duration in MB-seconds. Scale to byte-seconds for UI formatBytes compatibility
+      const memByteSec = rawMemSec * (1024 * 1024);
       totalCpuSec += cpuSec;
       totalMemByteSec += memByteSec;
+
+      // Extract container images and resource limits/requests from templates
+      const containerImages = [];
+      let cpuLim = null;
+      let memLim = null;
+      let cpuReq = null;
+      let memReq = null;
+
+      for (const t of (wf.spec?.templates || [])) {
+        const c = t.container || t.script;
+        if (c?.image && !containerImages.includes(c.image)) {
+          containerImages.push(c.image);
+        }
+        if (c?.resources) {
+          if (c.resources.limits?.cpu) cpuLim = c.resources.limits.cpu;
+          if (c.resources.limits?.memory) memLim = c.resources.limits.memory;
+          if (c.resources.requests?.cpu) cpuReq = c.resources.requests.cpu;
+          if (c.resources.requests?.memory) memReq = c.resources.requests.memory;
+        }
+      }
+
+      const image = containerImages.length > 0
+        ? containerImages.join(', ')
+        : (wf.metadata?.labels?.['workflows.argoproj.io/workflow-template'] || 'default');
 
       return {
         name: wf.metadata?.name || '',
@@ -93,7 +119,12 @@ async function fetchWorkflowsData(customObjectsApi, namespace) {
         finishedAt: finishedAt,
         durationSeconds: durationSeconds,
         cpuDurationSeconds: cpuSec,
-        memoryDurationBytes: memByteSec
+        memoryDurationBytes: memByteSec,
+        image: image,
+        cpu_limit: cpuLim,
+        memory_limit: memLim,
+        cpu_request: cpuReq,
+        memory_request: memReq
       };
     });
 
