@@ -729,7 +729,7 @@ const ExecutionsView: React.FC = () => {
             </button>
           )}
           <button
-            onClick={fetchExecutions}
+            onClick={() => fetchExecutions()}
             className="p-2 rounded-full border border-gray-200 hover:bg-gray-50 transition-colors bg-white shadow-sm"
             title="Refresh"
           >

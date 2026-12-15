@@ -278,7 +278,9 @@ async function extractWorkflowMetricsForDate(namespace, targetDate, k8sContext =
       }
 
       const cpuSec = parseDurationSec(wf.status?.resourcesDuration?.cpu);
-      const memByteSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+      const rawMemSec = parseDurationSec(wf.status?.resourcesDuration?.memory);
+      // Argo stores memory duration in MB-seconds. Scale to byte-seconds for Parquet and UI formatBytes compatibility
+      const memByteSec = rawMemSec * (1024 * 1024);
 
       matchingRecords.push({
         timestamp: startMs,

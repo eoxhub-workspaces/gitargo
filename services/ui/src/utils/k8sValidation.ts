@@ -8,7 +8,10 @@ export interface SecurityWarning {
 
 export const stripNullCreationTimestamps = (yamlContent: string): string => {
   if (!yamlContent) return yamlContent;
-  return yamlContent.replace(/^[ \t]*creationTimestamp:\s*null[ \t]*$\r?\n?/gm, "");
+  return yamlContent.replace(
+    /^[ \t]*creationTimestamp:\s*null[ \t]*$\r?\n?/gm,
+    ""
+  );
 };
 
 export const validateK8sYaml = (yamlContent: string): void => {
@@ -51,9 +54,7 @@ export const validateK8sYaml = (yamlContent: string): void => {
 
   // Argo v4 validation checks
   const targetSpec =
-    parsed.kind === "CronWorkflow"
-      ? parsed.spec?.workflowSpec
-      : parsed.spec;
+    parsed.kind === "CronWorkflow" ? parsed.spec?.workflowSpec : parsed.spec;
 
   if (parsed.kind === "CronWorkflow") {
     if (

@@ -3,6 +3,7 @@ import {
   OperationsTelemetryResponse,
   AnalyticsTelemetryResponse,
   OperationsReportResponse,
+  AnalyticsReportResponse,
   ClearColdStorageResponse
 } from "./types";
 
@@ -13,9 +14,12 @@ export const getOperationsTelemetry = async (
   namespace?: string,
   range = "24h"
 ): Promise<OperationsTelemetryResponse> => {
-  const response = await api.get<OperationsTelemetryResponse>("/telemetry/operations", {
-    params: { namespace, range }
-  });
+  const response = await api.get<OperationsTelemetryResponse>(
+    "/telemetry/operations",
+    {
+      params: { namespace, range }
+    }
+  );
   return response.data;
 };
 
@@ -26,9 +30,12 @@ export const getAnalyticsTelemetry = async (
   namespace?: string,
   range = "24h"
 ): Promise<AnalyticsTelemetryResponse> => {
-  const response = await api.get<AnalyticsTelemetryResponse>("/telemetry/analytics", {
-    params: { namespace, range }
-  });
+  const response = await api.get<AnalyticsTelemetryResponse>(
+    "/telemetry/analytics",
+    {
+      params: { namespace, range }
+    }
+  );
   return response.data;
 };
 
@@ -38,7 +45,11 @@ export const getAnalyticsTelemetry = async (
 export const triggerTelemetryArchiver = async (
   backfillDays = 30,
   force = false
-): Promise<{ success: boolean; operationsArchived: number; analyticsArchived: number }> => {
+): Promise<{
+  success: boolean;
+  operationsArchived: number;
+  analyticsArchived: number;
+}> => {
   const response = await api.post("/telemetry/archiver/trigger", {
     backfillDays,
     force
@@ -54,11 +65,14 @@ export const clearHistoricTelemetry = async (
   backfillDays = 30,
   type = "all"
 ): Promise<ClearColdStorageResponse> => {
-  const response = await api.post<ClearColdStorageResponse>("/telemetry/cold-storage/clear", {
-    rearchive,
-    backfillDays,
-    type
-  });
+  const response = await api.post<ClearColdStorageResponse>(
+    "/telemetry/cold-storage/clear",
+    {
+      rearchive,
+      backfillDays,
+      type
+    }
+  );
   return response.data;
 };
 
@@ -69,9 +83,12 @@ export const getOperationsQuarterlyReport = async (
   namespace?: string,
   quarter?: string
 ): Promise<OperationsReportResponse> => {
-  const response = await api.get<OperationsReportResponse>("/telemetry/operations/report", {
-    params: { namespace, quarter, format: "json" }
-  });
+  const response = await api.get<OperationsReportResponse>(
+    "/telemetry/operations/report",
+    {
+      params: { namespace, quarter, format: "json" }
+    }
+  );
   return response.data;
 };
 
@@ -81,9 +98,12 @@ export const getOperationsQuarterlyReport = async (
 export const getAnalyticsQuarterlyReport = async (
   namespace?: string,
   quarter?: string
-): Promise<OperationsReportResponse> => {
-  const response = await api.get<OperationsReportResponse>("/telemetry/analytics/report", {
-    params: { namespace, quarter, format: "json" }
-  });
+): Promise<AnalyticsReportResponse> => {
+  const response = await api.get<AnalyticsReportResponse>(
+    "/telemetry/analytics/report",
+    {
+      params: { namespace, quarter, format: "json" }
+    }
+  );
   return response.data;
 };

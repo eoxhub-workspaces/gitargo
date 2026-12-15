@@ -3,9 +3,7 @@ import { Link, useLocation } from "react-router-dom";
 import {
   ClipboardDocumentListIcon,
   PlayIcon,
-  ChartBarIcon,
-  ServerStackIcon,
-  ChartPieIcon
+  ChartBarIcon
 } from "@heroicons/react/24/outline";
 import { getConfig, AppConfig } from "../utils/api";
 

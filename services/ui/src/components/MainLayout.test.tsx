@@ -88,7 +88,9 @@ describe("MainLayout", () => {
 
     expect(screen.queryByText("Workflow Definitions")).not.toBeInTheDocument();
     expect(screen.queryByText("Operations")).not.toBeInTheDocument();
-    expect(screen.getByText("Operations Deployment Content")).toBeInTheDocument();
+    expect(
+      screen.getByText("Operations Deployment Content")
+    ).toBeInTheDocument();
   });
 
   it("does not render top navbar when window.BASE_PATH indicates gitargo-analytics deployment", () => {
@@ -105,7 +107,9 @@ describe("MainLayout", () => {
 
     expect(screen.queryByText("Workflow Definitions")).not.toBeInTheDocument();
     expect(screen.queryByText("Analytics")).not.toBeInTheDocument();
-    expect(screen.getByText("Analytics Deployment Content")).toBeInTheDocument();
+    expect(
+      screen.getByText("Analytics Deployment Content")
+    ).toBeInTheDocument();
   });
 
   it("does not render top navbar when window.BASE_PATH indicates gitargo-applications deployment", () => {
