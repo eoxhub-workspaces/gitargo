@@ -164,6 +164,16 @@ export default function App() {
             }
           />
           <Route
+            path="/executions/:name"
+            element={
+              enableWorkflows ? (
+                <ExecutionsView />
+              ) : (
+                <DisabledModuleView message="Workflow Management is currently disabled." />
+              )
+            }
+          />
+          <Route
             path="/packages"
             element={
               enableOgcPackages ? (

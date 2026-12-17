@@ -48,6 +48,26 @@ test('GET /analytics returns aggregated summary and app groupings', async () => 
   }
 });
 
+test('GET /analytics/collections returns collections response', async () => {
+  const router = createTelemetryRouter({});
+  const app = express();
+  app.use(express.json());
+  app.use('/telemetry', router);
+
+  const server = app.listen(0);
+  const port = server.address().port;
+
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/telemetry/analytics/collections`);
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.strictEqual(typeof data.configured, 'boolean');
+    assert.ok(Array.isArray(data.collections));
+  } finally {
+    server.close();
+  }
+});
+
 test('GET /operations/report returns quarterly markdown and metadata', async () => {
   const router = createTelemetryRouter({});
   const app = express();

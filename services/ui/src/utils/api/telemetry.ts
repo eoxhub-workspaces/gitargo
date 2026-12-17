@@ -4,7 +4,8 @@ import {
   AnalyticsTelemetryResponse,
   OperationsReportResponse,
   AnalyticsReportResponse,
-  ClearColdStorageResponse
+  ClearColdStorageResponse,
+  CatalogCollectionsResponse
 } from "./types";
 
 /**
@@ -103,6 +104,22 @@ export const getAnalyticsQuarterlyReport = async (
     "/telemetry/analytics/report",
     {
       params: { namespace, quarter, format: "json" }
+    }
+  );
+  return response.data;
+};
+
+/**
+ * Fetches STAC Catalog Collections from pgstac DB and optional external catalog.
+ */
+export const getCatalogCollections = async (
+  namespace?: string,
+  catalogUrl?: string
+): Promise<CatalogCollectionsResponse> => {
+  const response = await api.get<CatalogCollectionsResponse>(
+    "/telemetry/analytics/collections",
+    {
+      params: { namespace, catalogUrl }
     }
   );
   return response.data;

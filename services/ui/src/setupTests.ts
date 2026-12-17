@@ -84,6 +84,13 @@ vi.mock("./utils/api", async (importOriginal) => {
         stacSearches: 45,
         stacMutations: 6
       }
+    }),
+    getCatalogCollections: vi.fn().mockResolvedValue({
+      configured: false,
+      hasExternalCatalog: false,
+      externalCatalogUrl: null,
+      hasPgstacDb: false,
+      collections: []
     })
   };
 });

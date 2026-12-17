@@ -1,7 +1,7 @@
 import React, { useEffect, useState, useMemo, useRef } from "react";
 
 declare const process: { env: Record<string, string | undefined> };
-import { useLocation, useNavigate } from "react-router-dom";
+import { useLocation, useNavigate, useParams } from "react-router-dom";
 import toast from "react-hot-toast";
 import {
   getExecutions,
@@ -124,6 +124,7 @@ const parseStatusMessage = (exe: any, specificMessage?: string) => {
 const ExecutionsView: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
+  const { name: paramName } = useParams<{ name?: string }>();
   const [executions, setExecutions] = useState<WorkflowExecution[]>([]);
   const [loading, setLoading] = useState(true);
   const isInitialLoadRef = useRef(true);
@@ -258,6 +259,7 @@ const ExecutionsView: React.FC = () => {
   const cronFilter = queryParams.get("cron");
   const workflowFilter = queryParams.get("workflow");
   const runFilter = queryParams.get("run");
+  const targetRun = paramName || runFilter;
 
   const [uiWorkflowFilter, setUiWorkflowFilter] = useState<string>("");
   const [uiPhaseFilter, setUiPhaseFilter] = useState<string>("");
@@ -401,18 +403,35 @@ const ExecutionsView: React.FC = () => {
           (e) => e.metadata.name === selectedExe.metadata.name
         );
         if (updated) setSelectedExe(updated);
-      } else if (runFilter) {
-        // If runFilter is present in URL and we don't have a selected exe, select it
-        const target = data.find((e) => e.metadata.name === runFilter);
+      } else if (targetRun) {
+        // If targetRun is present in URL and we don't have a selected exe, select it
+        const target = data.find((e) => e.metadata.name === targetRun);
         if (target) setSelectedExe(target);
       }
+      setError(null);
     } catch (err: any) {
-      setError(err.message || "Failed to fetch executions");
+      console.warn("Failed to fetch executions:", err);
+      if (isInitialLoadRef.current && executions.length === 0) {
+        setError(err.message || "Failed to fetch executions");
+      }
     } finally {
       isInitialLoadRef.current = false;
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    if (
+      targetRun &&
+      executions.length > 0 &&
+      selectedExe?.metadata.name !== targetRun
+    ) {
+      const target = executions.find((e) => e.metadata.name === targetRun);
+      if (target) {
+        setSelectedExe(target);
+      }
+    }
+  }, [targetRun, executions, selectedExe?.metadata.name]);
 
   const filteredExecutions = useMemo(() => {
     let result = executions;
@@ -668,7 +687,19 @@ const ExecutionsView: React.FC = () => {
         <Spinner className="w-8 h-8 text-[#004170]" />
       </div>
     );
-  if (error) return <div className="p-8 text-red-500 text-center">{error}</div>;
+  if (error && executions.length === 0)
+    return (
+      <div className="flex flex-col items-center justify-center p-12 space-y-3">
+        <p className="text-sm text-red-600">{error}</p>
+        <button
+          type="button"
+          onClick={() => fetchExecutions(true)}
+          className="px-3 py-1.5 text-xs font-semibold text-white bg-[#004170] rounded-md hover:bg-[#003155] transition-colors cursor-pointer"
+        >
+          Retry
+        </button>
+      </div>
+    );
 
   return (
     <div className="flex flex-col flex-1 h-full bg-gray-50 overflow-hidden min-h-0">
@@ -785,7 +816,10 @@ const ExecutionsView: React.FC = () => {
                 <li key={exe.metadata.name}>
                   <div
                     className="px-6 py-4 flex items-center justify-between hover:bg-[#f8fbfc] transition-colors cursor-pointer"
-                    onClick={() => setSelectedExe(exe)}
+                    onClick={() => {
+                      setSelectedExe(exe);
+                      navigate(`/executions/${exe.metadata.name}`);
+                    }}
                   >
                     <div className="flex items-center min-w-0 flex-1">
                       <div className="flex-shrink-0">

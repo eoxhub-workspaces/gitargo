@@ -12,6 +12,7 @@ const {
 } = require('../lib/telemetryArchiver');
 const { generateQuarterlyReport, generateAnalyticsQuarterlyReport } = require('../lib/reportGenerator');
 const eoapiPlugin = require('../lib/plugins/eoapiPlugin');
+const { getCatalogCollectionsData } = require('../lib/catalogService');
 
 const analyticsResponseCache = new Map();
 const operationsResponseCache = new Map();
@@ -489,6 +490,47 @@ function createTelemetryRouter(ctx = {}) {
     } catch (err) {
       console.error('[TELEMETRY] Failed to fetch analytics metrics:', err.message);
       res.status(500).json({ error: 'Failed to fetch analytics telemetry: ' + err.message });
+    }
+  });
+
+  /**
+   * GET /api/telemetry/analytics/collections
+   * Consolidates STAC Catalog Collections from pgstac DB, external static catalog,
+   * Argo workflow annotations, and Loki STAC access telemetry.
+   */
+  router.get('/analytics/collections', async (req, res) => {
+    try {
+      const namespace = req.query.namespace || process.env.ARGO_NAMESPACE || 'default';
+      const externalCatalogUrl = req.query.catalogUrl || process.env.EXTERNAL_CATALOG_URL || null;
+
+      // Extract access counts from records or query
+      const records = await extractAnalyticsMetrics(namespace, {
+        coreV1Api,
+        customObjectsApi
+      });
+
+      const stacAccessCounts = {};
+      for (const r of records) {
+        if (r.app_type === 'eoapi-stac' && r.event_category === 'collection_access') {
+          const colId = r.event_name || r.endpoint.replace(/^\/(?:(?:api\/)?stac\/)?collections\//, '').split('/')[0];
+          if (colId) {
+            stacAccessCounts[colId] = (stacAccessCounts[colId] || 0) + (r.request_count || 0);
+          }
+        }
+      }
+
+      const data = await getCatalogCollectionsData({
+        namespace,
+        coreV1Api,
+        customObjectsApi,
+        externalCatalogUrl,
+        stacAccessCounts
+      });
+
+      res.json(data);
+    } catch (err) {
+      console.error('[TELEMETRY] Failed to fetch catalog collections:', err.message);
+      res.status(500).json({ error: 'Failed to fetch catalog collections: ' + err.message });
     }
   });
 

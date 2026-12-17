@@ -3,8 +3,10 @@ import {
   getAnalyticsTelemetry,
   clearHistoricTelemetry,
   getAnalyticsQuarterlyReport,
+  getCatalogCollections,
   AnalyticsTelemetryResponse,
-  AnalyticsReportResponse
+  AnalyticsReportResponse,
+  CatalogCollectionsResponse
 } from "../utils/api";
 import Spinner from "../components/global/Spinner";
 import toast from "react-hot-toast";
@@ -18,9 +20,6 @@ import {
 } from "@heroicons/react/24/outline";
 
 // Modals
-import StacEvolutionModal, {
-  StacMutationPoint
-} from "./analytics/modals/StacEvolutionModal";
 import ClearHistoricModal from "../components/telemetry/ClearHistoricModal";
 import QuarterlyReportModal from "../components/telemetry/QuarterlyReportModal";
 
@@ -30,6 +29,7 @@ import TrafficShareCard from "./analytics/TrafficShareCard";
 import StacCard from "./analytics/StacCard";
 import TitilerCard from "./analytics/TitilerCard";
 import TipgCard from "./analytics/TipgCard";
+import CatalogCollectionsTable from "./analytics/CatalogCollectionsTable";
 import FileBrowserCard from "./analytics/FileBrowserCard";
 import MatomoCard from "./analytics/MatomoCard";
 import RawEventsTable from "./analytics/RawEventsTable";
@@ -58,7 +58,9 @@ export const AnalyticsView: React.FC = () => {
 
   const [clearModalOpen, setClearModalOpen] = useState(false);
   const [clearingHistoric, setClearingHistoric] = useState(false);
-  const [stacMutationsModalOpen, setStacMutationsModalOpen] = useState(false);
+  const [collectionsData, setCollectionsData] =
+    useState<CatalogCollectionsResponse | null>(null);
+  const [collectionsLoading, setCollectionsLoading] = useState(false);
 
   // Collapsible suites
   const [eoapiCollapsed, setEoapiCollapsed] = useState(false);
@@ -77,12 +79,18 @@ export const AnalyticsView: React.FC = () => {
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
-      const res = await getAnalyticsTelemetry(undefined, "24h");
+      setCollectionsLoading(true);
+      const [res, cols] = await Promise.all([
+        getAnalyticsTelemetry(undefined, "24h"),
+        getCatalogCollections().catch(() => null)
+      ]);
       setData(res);
+      setCollectionsData(cols);
     } catch {
       toast.error("Failed to load analytics telemetry data");
     } finally {
       setLoading(false);
+      setCollectionsLoading(false);
     }
   }, []);
 
@@ -533,7 +541,11 @@ export const AnalyticsView: React.FC = () => {
       : liveEvents || data?.trends?.matomo?.totalEvents || 0;
 
   // --- Suite status ---
-  const isEoapiSuiteActive = isStacActive || isTitilerActive || isTipgActive;
+  const isEoapiSuiteActive =
+    isStacActive ||
+    isTitilerActive ||
+    isTipgActive ||
+    Boolean(collectionsData?.configured && collectionsData.collections.length > 0);
 
   useEffect(() => {
     if (!isEoapiSuiteActive) {
@@ -581,26 +593,6 @@ export const AnalyticsView: React.FC = () => {
   const chartData = Object.entries(appTotals)
     .filter(([, v]) => v > 0)
     .map(([name, value]) => ({ name, value }));
-
-  // STAC Mutations Points for Modal
-  const stacMutationPoints: StacMutationPoint[] = useMemo(() => {
-    if (
-      data?.trends?.stacMutations?.points &&
-      data.trends.stacMutations.points.length > 0
-    ) {
-      return data.trends.stacMutations.points;
-    }
-    return dailyHistory.map((d) => ({
-      time: d.label,
-      timestamp: d.timestamp || 0,
-      searches: d.stac?.searches || 0,
-      creates: d.stac?.creates || 0,
-      updates: d.stac?.updates || 0,
-      deletes: d.stac?.deletes || 0,
-      totalMutations:
-        (d.stac?.creates || 0) + (d.stac?.updates || 0) + (d.stac?.deletes || 0)
-    }));
-  }, [data?.trends?.stacMutations?.points, dailyHistory]);
 
   if (loading) {
     return (
@@ -752,11 +744,6 @@ export const AnalyticsView: React.FC = () => {
             stacTopCollections={stacTopCollections}
             stacTopClients={stacTopClients}
             stacTopPaths={stacTopPaths}
-            totalStacMutations={totalStacMutations}
-            stacCreates={stacCreates}
-            stacUpdates={stacUpdates}
-            stacDeletes={stacDeletes}
-            onOpenMutationsModal={() => setStacMutationsModalOpen(true)}
           />
 
           {/* 2. TiTiler Raster Engine */}
@@ -783,6 +770,12 @@ export const AnalyticsView: React.FC = () => {
             tipgTimeseries={tipgTimeseries}
             dailyHistory={dailyHistory}
             activeTipgColls={activeTipgColls}
+          />
+
+          {/* 4. Catalog Collections Overview (pgstac DB & external static catalog) */}
+          <CatalogCollectionsTable
+            data={collectionsData}
+            loading={collectionsLoading}
           />
         </div>
       )}
@@ -825,7 +818,7 @@ export const AnalyticsView: React.FC = () => {
         totalRequests={totalRequests}
         appColors={APP_COLORS}
       />
-      
+
       {/* Application Access Events Table */}
       <RawEventsTable
         items={items}
@@ -855,12 +848,6 @@ export const AnalyticsView: React.FC = () => {
         onGenerate={fetchReport}
         loading={reportLoading}
         reportData={reportData}
-      />
-
-      <StacEvolutionModal
-        isOpen={stacMutationsModalOpen}
-        onClose={() => setStacMutationsModalOpen(false)}
-        stacMutationPoints={stacMutationPoints}
       />
     </div>
   );

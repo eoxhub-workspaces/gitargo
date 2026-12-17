@@ -86,6 +86,28 @@ const workflowsSchema = isParquetAvailable
   : null;
 
 /**
+ * Common schema for STAC Collections Parquet files.
+ */
+const collectionsSchema = isParquetAvailable
+  ? new parquet.ParquetSchema({
+      timestamp: { type: 'INT64' },
+      timestamp_iso: { type: 'UTF8' },
+      namespace: { type: 'UTF8' },
+      collection_id: { type: 'UTF8' },
+      title: { type: 'UTF8', optional: true },
+      managed: { type: 'BOOLEAN' },
+      in_external_catalog: { type: 'BOOLEAN' },
+      item_count: { type: 'INT64' },
+      items_added: { type: 'INT64' },
+      updates: { type: 'INT64' },
+      deletions: { type: 'INT64' },
+      total_managed_collections: { type: 'INT64', optional: true },
+      total_external_collections: { type: 'INT64', optional: true },
+      details_json: { type: 'UTF8', optional: true }
+    })
+  : null;
+
+/**
  * Writes an array of records to a Parquet buffer using the provided schema.
  * @param {parquet.ParquetSchema} schema 
  * @param {Array<Object>} records 
@@ -120,5 +142,6 @@ module.exports = {
   operationsSchema,
   analyticsSchema,
   workflowsSchema,
+  collectionsSchema,
   recordsToParquetBuffer
 };

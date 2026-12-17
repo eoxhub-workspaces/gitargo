@@ -222,12 +222,16 @@ const ListView: React.FC = () => {
           }
         });
       }
+      setError(null);
     } catch (err: any) {
-      const serverMessage =
-        err.response?.data?.message ||
-        err.message ||
-        "Failed to fetch workflows";
-      setError(serverMessage);
+      console.warn("Failed to fetch workflows:", err);
+      if (isInitialLoadRef.current && workflows.length === 0) {
+        const serverMessage =
+          err.response?.data?.message ||
+          err.message ||
+          "Failed to fetch workflows";
+        setError(serverMessage);
+      }
     } finally {
       isInitialLoadRef.current = false;
       setLoading(false);
@@ -390,8 +394,15 @@ const ListView: React.FC = () => {
                   />
                 </svg>
               </div>
-              <div className="ml-3">
+              <div className="ml-3 flex-1 flex items-center justify-between">
                 <p className="text-sm text-red-700">{error}</p>
+                <button
+                  type="button"
+                  onClick={() => fetchWorkflows(true)}
+                  className="ml-3 text-xs font-semibold text-red-700 hover:text-red-900 underline cursor-pointer"
+                >
+                  Retry
+                </button>
               </div>
             </div>
           </div>

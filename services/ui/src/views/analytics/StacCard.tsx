@@ -1,10 +1,5 @@
 import React, { useState } from "react";
-import {
-  ChevronDownIcon,
-  ChevronUpIcon,
-  PlusCircleIcon,
-  ChevronRightIcon
-} from "@heroicons/react/24/outline";
+import { ChevronDownIcon, ChevronUpIcon } from "@heroicons/react/24/outline";
 import {
   BarChart,
   Bar,
@@ -41,11 +36,6 @@ export interface StacCardProps {
   stacTopCollections: Array<{ collection: string; requests: number }>;
   stacTopClients: Array<{ client: string; requests: number }>;
   stacTopPaths: Array<{ method: string; path: string; requests: number }>;
-  totalStacMutations: number;
-  stacCreates: number;
-  stacUpdates: number;
-  stacDeletes: number;
-  onOpenMutationsModal: () => void;
 }
 
 export const StacCard: React.FC<StacCardProps> = ({
@@ -59,12 +49,7 @@ export const StacCard: React.FC<StacCardProps> = ({
   stacDailyTrendData,
   stacTopCollections,
   stacTopClients,
-  stacTopPaths,
-  totalStacMutations,
-  stacCreates,
-  stacUpdates,
-  stacDeletes,
-  onOpenMutationsModal
+  stacTopPaths
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const [activeMetric, setActiveMetric] = useState<
@@ -616,32 +601,6 @@ export const StacCard: React.FC<StacCardProps> = ({
                   )}
                 </div>
               </div>
-            </div>
-          </div>
-
-          {/* Clickable Mutations Card */}
-          <div
-            onClick={onOpenMutationsModal}
-            className="bg-white p-3.5 rounded-lg border border-purple-200 hover:border-purple-300 shadow-xs flex items-center justify-between cursor-pointer group transition-all"
-          >
-            <div className="flex items-center space-x-3">
-              <div className="p-2 bg-purple-100 text-purple-700 rounded-lg">
-                <PlusCircleIcon className="h-5 w-5" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-gray-900 group-hover:text-purple-700 transition-colors">
-                  Catalog Collection Mutations (Cold Parquet Storage)
-                </h4>
-                <p className="text-[11px] text-gray-500">
-                  {totalStacMutations} total mutations ({stacCreates} creates,{" "}
-                  {stacUpdates} updates, {stacDeletes} deletes) across
-                  historical partitions
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center space-x-1 text-xs text-purple-600 font-semibold group-hover:underline">
-              <span>30-Day Trend &amp; Evolution</span>
-              <ChevronRightIcon className="h-4 w-4" />
             </div>
           </div>
         </div>

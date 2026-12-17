@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const parquet = require('parquetjs-lite');
-const { operationsSchema, analyticsSchema, workflowsSchema, recordsToParquetBuffer } = require('./parquetHelper');
+const { operationsSchema, analyticsSchema, workflowsSchema, collectionsSchema, recordsToParquetBuffer } = require('./parquetHelper');
 
 test('recordsToParquetBuffer successfully converts operations records to valid parquet buffer', async () => {
   const records = [
@@ -78,6 +78,32 @@ test('recordsToParquetBuffer successfully converts workflows records to valid pa
   ];
 
   const buffer = await recordsToParquetBuffer(workflowsSchema, records);
+  assert.ok(buffer);
+  assert.ok(buffer.length > 0);
+  assert.strictEqual(buffer.slice(0, 4).toString(), 'PAR1');
+});
+
+test('recordsToParquetBuffer successfully converts collections records to valid parquet buffer', async () => {
+  const records = [
+    {
+      timestamp: Date.now(),
+      timestamp_iso: new Date().toISOString(),
+      namespace: 'test-ns',
+      collection_id: 'sentinel-2-l2a',
+      title: 'Sentinel-2 Level-2A',
+      managed: true,
+      in_external_catalog: true,
+      item_count: 1500,
+      items_added: 50,
+      updates: 5,
+      deletions: 0,
+      total_managed_collections: 4,
+      total_external_collections: 10,
+      details_json: JSON.stringify({ themes: ['land'] })
+    }
+  ];
+
+  const buffer = await recordsToParquetBuffer(collectionsSchema, records);
   assert.ok(buffer);
   assert.ok(buffer.length > 0);
   assert.strictEqual(buffer.slice(0, 4).toString(), 'PAR1');
