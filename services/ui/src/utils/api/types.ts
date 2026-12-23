@@ -313,6 +313,61 @@ export interface OperationsTelemetryResponse {
   timestamp: string;
 }
 
+export interface CatalogCollectionItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  description?: string;
+  code?: string;
+  themes?: string[];
+  providers?: string[];
+  agency?: string[];
+  satellite?: string[];
+  sensor?: string[];
+  tags?: string[];
+  href?: string;
+  created?: string | null;
+  updated?: string | null;
+  itemCount?: number;
+  managed: boolean;
+  inExternalCatalog: boolean;
+  accessCount: number;
+  managingWorkflows?: Array<{
+    name: string;
+    phase: string;
+    user: string;
+    startedAt?: string | null;
+    templateName?: string | null;
+    workflowFile?: string | null;
+  }>;
+  history?: Array<{
+    date: string;
+    label: string;
+    timestamp?: number;
+    itemCount: number;
+    itemsAdded: number;
+    updates: number;
+    deletions: number;
+  }>;
+}
+
+export interface CatalogCollectionsResponse {
+  configured: boolean;
+  hasExternalCatalog: boolean;
+  externalCatalogUrl?: string | null;
+  externalCatalogTitle?: string | null;
+  hasPgstacDb: boolean;
+  collections: CatalogCollectionItem[];
+  summaryTrend?: Array<{
+    date: string;
+    label: string;
+    timestamp?: number;
+    managedCollections: number;
+    externalCollections: number;
+    totalItems: number;
+  }>;
+}
+
 export interface OperationsReportResponse {
   markdown: string;
   html?: string;
@@ -458,13 +513,14 @@ export interface AnalyticsTelemetryResponse {
     titiler: boolean;
     tipg: boolean;
     matomo: boolean;
+    matomoSegment?: string;
     workspaceUi: boolean;
     fileBrowser?: boolean;
     eoapi: boolean;
   };
   trends?: {
     dailyHistory: AnalyticsDailyHistoryItem[];
-    stacMutations: {
+    stacMutations?: {
       points: Array<{
         time: string;
         timestamp: number;
@@ -500,6 +556,14 @@ export interface AnalyticsTelemetryResponse {
         pageviews: number;
         uniqueVisitors: number;
         events: number;
+      }>;
+      hourly?: Array<{
+        hour: number;
+        time: string;
+        visits: number;
+        pageviews: number;
+        uniqueVisitors: number;
+        events?: number;
       }>;
       topPages: Array<{ url: string; hits: number }>;
       topEvents: Array<{ category: string; count: number }>;

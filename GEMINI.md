@@ -72,6 +72,8 @@ This file contains instructions and context for Gemini CLI agents working on the
 - `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY` & `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_KEY`: Credentials for S3 storage.
 - `TELEMETRY_CRON_SCHEDULE`: Cron pattern for telemetry archiving (default `0 2 * * *`).
 - `TELEMETRY_BACKFILL_DAYS`: Number of days in the past to inspect and backfill missing Parquet files (default `30`).
+- `MATOMO_URL` / `MATOMO_TOKEN_AUTH` / `MATOMO_SITE_ID`: Configuration for Matomo SPA reporting API.
+- `MATOMO_SEGMENT`: Optional URL-encoded segment string (e.g. `pageUrl=@workspace.hub-test-ws1` or `actionUrl=@hub-test-ws1`) to filter Matomo analytics queries to a specific workspace or domain.
 
 ## Features
 ### Operations & Analytics Dashboards

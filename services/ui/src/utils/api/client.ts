@@ -16,7 +16,29 @@ api.interceptors.request.use((config) => {
 
 api.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error.config as any;
+    const isGet = !config?.method || config.method.toLowerCase() === "get";
+    const status = error.response?.status;
+    const isTransient =
+      !error.response || status === 502 || status === 503 || status === 504;
+
+    // Automatically retry transient network / gateway errors for idempotent GET requests
+    if (config && isGet && isTransient) {
+      config.__retryCount = config.__retryCount || 0;
+      const MAX_RETRIES = 3;
+
+      if (config.__retryCount < MAX_RETRIES) {
+        config.__retryCount += 1;
+        const delayMs = Math.min(
+          1000 * Math.pow(2, config.__retryCount - 1),
+          3000
+        );
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        return api(config);
+      }
+    }
+
     if (error.response && error.response.status === 401) {
       if (window.location.pathname.endsWith("/login")) {
         return Promise.reject(error);

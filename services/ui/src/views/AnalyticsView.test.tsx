@@ -157,7 +157,7 @@ test("opens Quarterly Analytics Report modal and generates on-demand", async () 
   });
 });
 
-test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card", async () => {
+test("renders STAC Catalog Collections table with managed tags, themes, and managing workflows", async () => {
   vi.spyOn(api, "getAnalyticsTelemetry").mockResolvedValue({
     summary: {
       totalRequests: 50,
@@ -170,40 +170,48 @@ test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card"
         }
       }
     },
-    items: [
-      {
-        timestamp: Date.now(),
-        timestamp_iso: new Date().toISOString(),
-        namespace: "default",
-        app_type: "eoapi-stac",
-        endpoint: "/collections/sentinel-2",
-        method: "POST",
-        status_code: 200,
-        request_count: 5,
-        event_category: "collection_access",
-        event_action: "POST",
-        event_name: "sentinel-2",
-        details_json: "{}"
-      }
-    ],
+    items: [],
     trends: {
       dailyHistory: [],
-      stacMutations: {
-        points: [
-          {
-            time: "01.12",
-            timestamp: Date.now(),
-            searches: 10,
-            creates: 5,
-            updates: 2,
-            deletes: 0,
-            totalMutations: 7
-          }
-        ]
-      },
-      topCollections: [{ collection: "sentinel-2", count: 5 }]
+      topCollections: [{ collection: "NO2_daily", count: 42 }]
+    },
+    deployedServices: {
+      stac: true,
+      titiler: false,
+      tipg: false,
+      matomo: false,
+      workspaceUi: false,
+      eoapi: true
     },
     timestamp: new Date().toISOString()
+  });
+
+  vi.spyOn(api, "getCatalogCollections").mockResolvedValue({
+    configured: true,
+    hasExternalCatalog: true,
+    externalCatalogUrl:
+      "https://catgen.hub-otc.eox.at/ESA-eodashboards/eodashboard-catalog/pull/210/catalog.json",
+    externalCatalogTitle: "Earth Observing Dashboard",
+    hasPgstacDb: true,
+    collections: [
+      {
+        id: "NO2_daily",
+        title: "Air Quality (tropospheric NO2)",
+        subtitle: "Daily Nitrogen Dioxide",
+        themes: ["atmosphere"],
+        agency: ["ESA"],
+        satellite: ["Sentinel-5P"],
+        sensor: ["TROPOMI"],
+        providers: ["Copernicus"],
+        itemCount: 1250,
+        accessCount: 42,
+        managed: true,
+        inExternalCatalog: true,
+        managingWorkflows: [
+          { name: "pipeline-no2-daily", phase: "Succeeded", user: "daniel" }
+        ]
+      }
+    ]
   });
 
   render(
@@ -216,16 +224,17 @@ test("opens STAC 30-Day Evolution modal when clicking Collection Mutations card"
     name: /Workspace Analytics Dashboard/i
   });
 
-  // Click on Collection Mutations card
-  const mutationsCard = screen.getByText(/30-Day Trend & Evolution/i);
-  mutationsCard.click();
-
   expect(
-    await screen.findByText(
-      /STAC Catalog Mutations & Searches \(30-Day Evolution\)/i
-    )
+    await screen.findByText(/STAC Catalog Collections/i)
   ).toBeInTheDocument();
-  expect(screen.getByText(/Daily Operations Timeline/i)).toBeInTheDocument();
+  expect(screen.getAllByText("NO2_daily").length).toBeGreaterThan(0);
+  expect(
+    screen.getByText("Air Quality (tropospheric NO2)")
+  ).toBeInTheDocument();
+  expect(screen.getByText("atmosphere")).toBeInTheDocument();
+  expect(screen.getByText("Managed")).toBeInTheDocument();
+  expect(screen.getByText("1,250")).toBeInTheDocument();
+  expect(screen.getByText(/pipeline-no2-daily/i)).toBeInTheDocument();
 });
 
 test("renders S3 File Browser presigned downloads and most accessed file", async () => {

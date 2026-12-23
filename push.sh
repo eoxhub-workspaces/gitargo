@@ -32,6 +32,7 @@ for POD in $PODS; do
   kubectl cp package.json $NAMESPACE/${POD}:/app/root-package.json
   kubectl cp services/api/server.js $NAMESPACE/${POD}:/app/server.js
   kubectl cp services/api/package.json $NAMESPACE/${POD}:/app/package.json
+  kubectl cp services/api/package-lock.json $NAMESPACE/${POD}:/app/package-lock.json 2>/dev/null || true
   kubectl cp services/api/routes/. $NAMESPACE/${POD}:/app/routes/
   kubectl cp services/api/lib/. $NAMESPACE/${POD}:/app/lib/
 
@@ -41,6 +42,16 @@ for POD in $PODS; do
   # Ensure any new dependencies in package.json are installed inside the container
   echo "Installing / syncing npm dependencies inside $POD..."
   kubectl -n $NAMESPACE exec ${POD} -- npm install --omit=dev --no-audit --no-fund || true
+
+  # Fallback: copy local pg modules directly if container is offline or missing dependencies
+  if [ -d "services/api/node_modules/pg" ]; then
+    for mod in services/api/node_modules/pg* services/api/node_modules/postgres*; do
+      if [ -d "$mod" ]; then
+        baseMod=$(basename "$mod")
+        kubectl cp "$mod" $NAMESPACE/${POD}:/app/node_modules/$baseMod 2>/dev/null || true
+      fi
+    done
+  fi
 
   echo "Verifying /app/server.js inside $POD:"
   kubectl -n $NAMESPACE exec ${POD} -- ls -la /app/server.js
