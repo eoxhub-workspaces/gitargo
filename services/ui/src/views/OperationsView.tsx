@@ -12,7 +12,9 @@ import {
   ServerIcon,
   DocumentTextIcon,
   TrashIcon,
-  ArrowPathIcon
+  ArrowPathIcon,
+  ShieldExclamationIcon,
+  ExclamationTriangleIcon
 } from "@heroicons/react/24/outline";
 
 // Modals
@@ -62,13 +64,30 @@ export const OperationsView: React.FC = () => {
   );
   const [selectedQuarter, setSelectedQuarter] = useState<string>("Q4 2026");
 
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [disabledError, setDisabledError] = useState<string | null>(null);
+
   const fetchData = useCallback(async () => {
     try {
       setLoading(true);
       const res = await getOperationsTelemetry(undefined, "24h");
       setData(res);
-    } catch {
-      toast.error("Failed to load operations telemetry data");
+      setAuthError(null);
+      setDisabledError(null);
+    } catch (err: any) {
+      if (err?.response?.status === 403 || err?.response?.status === 401) {
+        setAuthError(
+          err.response?.data?.message ||
+            "Not Authorized: Operations Dashboard requires an authorized workspace subgroup."
+        );
+      } else if (err?.response?.status === 404) {
+        setDisabledError(
+          err.response?.data?.message ||
+            "Operations Dashboard is currently disabled on this instance."
+        );
+      } else {
+        toast.error("Failed to load operations telemetry data");
+      }
     } finally {
       setLoading(false);
     }
@@ -287,6 +306,32 @@ export const OperationsView: React.FC = () => {
       (d.vulnerabilities?.medium || 0) +
       (d.vulnerabilities?.low || 0)
   }));
+
+  if (authError) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8 text-center">
+        <div className="bg-red-50 p-4 rounded-full border border-red-200 mb-4">
+          <ShieldExclamationIcon className="w-8 h-8 text-red-600" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900 mb-2">Not Authorized</h2>
+        <p className="text-gray-600 max-w-md text-sm">{authError}</p>
+      </div>
+    );
+  }
+
+  if (disabledError) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8 text-center">
+        <div className="bg-amber-50 p-4 rounded-full border border-amber-200 mb-4">
+          <ExclamationTriangleIcon className="w-8 h-8 text-amber-600" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900 mb-2">
+          Feature Not Enabled
+        </h2>
+        <p className="text-gray-600 max-w-md text-sm">{disabledError}</p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

@@ -16,7 +16,9 @@ import {
   TrashIcon,
   ArrowPathIcon,
   ChevronUpIcon,
-  ChevronRightIcon
+  ChevronRightIcon,
+  ShieldExclamationIcon,
+  ExclamationTriangleIcon
 } from "@heroicons/react/24/outline";
 
 // Modals
@@ -75,6 +77,8 @@ export const AnalyticsView: React.FC = () => {
     "24h" | "30d"
   >("24h");
   const [matomoTimeRange, setMatomoTimeRange] = useState<"24h" | "30d">("24h");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [disabledError, setDisabledError] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
     try {
@@ -86,8 +90,22 @@ export const AnalyticsView: React.FC = () => {
       ]);
       setData(res);
       setCollectionsData(cols);
-    } catch {
-      toast.error("Failed to load analytics telemetry data");
+      setAuthError(null);
+      setDisabledError(null);
+    } catch (err: any) {
+      if (err?.response?.status === 403 || err?.response?.status === 401) {
+        setAuthError(
+          err.response?.data?.message ||
+            "Not Authorized: Analytics Dashboard requires an authorized workspace subgroup."
+        );
+      } else if (err?.response?.status === 404) {
+        setDisabledError(
+          err.response?.data?.message ||
+            "Analytics Dashboard is currently disabled on this instance."
+        );
+      } else {
+        toast.error("Failed to load analytics telemetry data");
+      }
     } finally {
       setLoading(false);
       setCollectionsLoading(false);
@@ -632,6 +650,32 @@ export const AnalyticsView: React.FC = () => {
   const chartData = Object.entries(appTotals)
     .filter(([, v]) => v > 0)
     .map(([name, value]) => ({ name, value }));
+
+  if (authError) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8 text-center">
+        <div className="bg-red-50 p-4 rounded-full border border-red-200 mb-4">
+          <ShieldExclamationIcon className="w-8 h-8 text-red-600" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900 mb-2">Not Authorized</h2>
+        <p className="text-gray-600 max-w-md text-sm">{authError}</p>
+      </div>
+    );
+  }
+
+  if (disabledError) {
+    return (
+      <div className="flex flex-col items-center justify-center min-h-[60vh] p-8 text-center">
+        <div className="bg-amber-50 p-4 rounded-full border border-amber-200 mb-4">
+          <ExclamationTriangleIcon className="w-8 h-8 text-amber-600" />
+        </div>
+        <h2 className="text-xl font-bold text-gray-900 mb-2">
+          Feature Not Enabled
+        </h2>
+        <p className="text-gray-600 max-w-md text-sm">{disabledError}</p>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

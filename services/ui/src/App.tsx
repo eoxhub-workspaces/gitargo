@@ -110,22 +110,28 @@ export default function App() {
       !isOperationsDeployment &&
       !isAnalyticsDeployment);
   const enableOperations =
-    config?.enableOperations ??
-    config?.features?.operations ??
-    isOperationsDeployment ??
-    false;
+    config !== null
+      ? (config.enableOperations ?? config.features?.operations ?? false)
+      : isOperationsDeployment;
   const enableAnalytics =
-    config?.enableAnalytics ??
-    config?.features?.analytics ??
-    isAnalyticsDeployment ??
-    false;
+    config !== null
+      ? (config.enableAnalytics ?? config.features?.analytics ?? false)
+      : isAnalyticsDeployment;
 
   const renderHomeView = () => {
     if (isOperationsDeployment) {
-      return <OperationsView />;
+      return enableOperations ? (
+        <OperationsView />
+      ) : (
+        <DisabledModuleView message="Operations Dashboard is disabled or you are not authorized to view it." />
+      );
     }
     if (isAnalyticsDeployment) {
-      return <AnalyticsView />;
+      return enableAnalytics ? (
+        <AnalyticsView />
+      ) : (
+        <DisabledModuleView message="Analytics Dashboard is disabled or you are not authorized to view it." />
+      );
     }
     if (isApplicationsDeployment) {
       return <ApplicationsView />;
@@ -142,8 +148,14 @@ export default function App() {
     if (enableOgcPackages) {
       return <ApplicationPackagesView />;
     }
+    if (enableOperations) {
+      return <OperationsView />;
+    }
+    if (enableAnalytics) {
+      return <AnalyticsView />;
+    }
     return (
-      <DisabledModuleView message="No management modules are currently enabled." />
+      <DisabledModuleView message="No management modules are currently enabled or authorized for your account." />
     );
   };
 
@@ -209,7 +221,7 @@ export default function App() {
               enableOperations ? (
                 <OperationsView />
               ) : (
-                <DisabledModuleView message="Operations Dashboard is currently disabled." />
+                <DisabledModuleView message="Operations Dashboard is disabled or you are not authorized to view it." />
               )
             }
           />
@@ -219,7 +231,7 @@ export default function App() {
               enableAnalytics ? (
                 <AnalyticsView />
               ) : (
-                <DisabledModuleView message="Analytics Dashboard is currently disabled." />
+                <DisabledModuleView message="Analytics Dashboard is disabled or you are not authorized to view it." />
               )
             }
           />

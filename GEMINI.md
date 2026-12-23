@@ -67,6 +67,9 @@ This file contains instructions and context for Gemini CLI agents working on the
 - `ARGO_SERVICE_ACCOUNT`: Default service account.
 - `ENABLE_OPERATIONS`: Set to `true` to enable the Operations Dashboard (pod errors, uptime, vulnerabilities).
 - `ENABLE_ANALYTICS`: Set to `true` to enable the Analytics Dashboard (eoAPI STAC/TiTiler/TiPg and SPA Matomo events).
+- `OPERATIONS_ALLOWED_SUBGROUP` / `OPERATIONS_ALLOWED_SUBGROUPS`: Comma-separated list of Keycloak subgroups authorized to access the Operations Dashboard (default `admin`, e.g. `admin` or `admin,operator`).
+- `ANALYTICS_ALLOWED_SUBGROUP` / `ANALYTICS_ALLOWED_SUBGROUPS`: Comma-separated list of Keycloak subgroups authorized to access the Analytics Dashboard (default `admin`, e.g. `admin` or `admin,analyst`).
+- `DASHBOARD_ALLOWED_SUBGROUP` / `DASHBOARD_ALLOWED_SUBGROUPS`: Global fallback for both dashboards (default `admin`).
 - `S3_BUCKET` / `BUCKET_NAME` / `AWS_S3_BUCKET`: Existing standard S3 bucket environment variables reused automatically for cold Parquet archiving. If no bucket is configured, hot telemetry continues to function fully, while cold Parquet archiving is gracefully disabled.
 - `AWS_ENDPOINT_URL` / `S3_ENDPOINT`: S3 endpoint URL.
 - `AWS_ACCESS_KEY_ID` / `S3_ACCESS_KEY` & `AWS_SECRET_ACCESS_KEY` / `S3_SECRET_KEY`: Credentials for S3 storage.
