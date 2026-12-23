@@ -24,8 +24,10 @@ export interface MatomoCardProps {
   liveUniqVisitors: number;
   liveEvents: number;
   matomoPoints: any[];
+  matomoHourlyPoints?: any[];
   topVisitedPages: Array<{ url: string; hits: number }>;
   topCustomEvents: Array<{ category: string; count: number }>;
+  matomoSegment?: string;
 }
 
 export const MatomoCard: React.FC<MatomoCardProps> = ({
@@ -41,8 +43,10 @@ export const MatomoCard: React.FC<MatomoCardProps> = ({
   liveUniqVisitors,
   liveEvents,
   matomoPoints,
+  matomoHourlyPoints,
   topVisitedPages,
-  topCustomEvents
+  topCustomEvents,
+  matomoSegment
 }) => {
   const [activeMetric, setActiveMetric] = useState<
     "visits" | "pageviews" | "visitors" | "events"
@@ -114,11 +118,19 @@ export const MatomoCard: React.FC<MatomoCardProps> = ({
   return (
     <MetricChartCard
       title="Web Analytics & User Events (Matomo SPA)"
-      subtitle="Client-side SPA user interactions, pageviews, and custom workflow triggers"
+      subtitle={
+        matomoSegment
+          ? `Segment: ${matomoSegment} • Client-side SPA user interactions and pageviews`
+          : "Client-side SPA user interactions, pageviews, and custom workflow triggers"
+      }
       iconColor="#8b5cf6"
       icon={<ChartPieIcon className="h-4 w-4" />}
       badge={{
-        text: isMatomoActive ? "Active Tracking" : "Inactive in Workspace",
+        text: matomoSegment
+          ? "Segment Active"
+          : isMatomoActive
+            ? "Active Tracking"
+            : "Inactive in Workspace",
         variant: isMatomoActive ? "success" : "neutral"
       }}
       summaryCount={displayVisits.toLocaleString()}
@@ -268,16 +280,8 @@ export const MatomoCard: React.FC<MatomoCardProps> = ({
           <BarChart
             data={
               timeRange === "24h"
-                ? liveVisits > 0 || livePageviews > 0 || liveEvents > 0
-                  ? [
-                      {
-                        time: "today",
-                        visits: liveVisits,
-                        pageviews: livePageviews,
-                        uniqueVisitors: liveUniqVisitors,
-                        events: liveEvents
-                      }
-                    ]
+                ? matomoHourlyPoints && matomoHourlyPoints.length > 0
+                  ? matomoHourlyPoints
                   : []
                 : matomoPoints
             }

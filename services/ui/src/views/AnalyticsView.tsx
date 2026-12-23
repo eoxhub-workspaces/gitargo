@@ -500,6 +500,43 @@ export const AnalyticsView: React.FC = () => {
     events: p.events || 0
   }));
 
+  const matomoHourlyPoints = useMemo(() => {
+    const backendHourly = data?.trends?.matomo?.hourly;
+    if (Array.isArray(backendHourly) && backendHourly.length === 24) {
+      return backendHourly;
+    }
+
+    const hourlyItem = matomoItems.find((i) => i.endpoint === "/hourly");
+    if (hourlyItem && hourlyItem.details_json) {
+      try {
+        const parsed = JSON.parse(hourlyItem.details_json);
+        if (Array.isArray(parsed.hourly) && parsed.hourly.length === 24) {
+          return parsed.hourly;
+        }
+      } catch {}
+    }
+
+    const currentHour = new Date().getHours();
+    return Array.from({ length: 24 }, (_, h) => {
+      const isCurrent = h === currentHour;
+      return {
+        hour: h,
+        time: `${String(h).padStart(2, "0")}:00`,
+        visits: isCurrent ? liveVisits : 0,
+        pageviews: isCurrent ? livePageviews : 0,
+        uniqueVisitors: isCurrent ? liveUniqVisitors : 0,
+        events: isCurrent ? liveEvents : 0
+      };
+    });
+  }, [
+    data?.trends?.matomo?.hourly,
+    matomoItems,
+    liveVisits,
+    livePageviews,
+    liveUniqVisitors,
+    liveEvents
+  ]);
+
   const topVisitedPages30d = data?.trends?.matomo?.topPages || [];
   const topCustomEvents30d = data?.trends?.matomo?.topEvents || [];
 
@@ -545,7 +582,9 @@ export const AnalyticsView: React.FC = () => {
     isStacActive ||
     isTitilerActive ||
     isTipgActive ||
-    Boolean(collectionsData?.configured && collectionsData.collections.length > 0);
+    Boolean(
+      collectionsData?.configured && collectionsData.collections.length > 0
+    );
 
   useEffect(() => {
     if (!isEoapiSuiteActive) {
@@ -808,8 +847,10 @@ export const AnalyticsView: React.FC = () => {
         liveUniqVisitors={liveUniqVisitors}
         liveEvents={liveEvents}
         matomoPoints={matomoPoints}
+        matomoHourlyPoints={matomoHourlyPoints}
         topVisitedPages={topVisitedPages}
         topCustomEvents={topCustomEvents}
+        matomoSegment={data?.deployedServices?.matomoSegment}
       />
 
       {/* Traffic Share by Application */}

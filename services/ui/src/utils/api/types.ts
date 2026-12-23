@@ -513,6 +513,7 @@ export interface AnalyticsTelemetryResponse {
     titiler: boolean;
     tipg: boolean;
     matomo: boolean;
+    matomoSegment?: string;
     workspaceUi: boolean;
     fileBrowser?: boolean;
     eoapi: boolean;
@@ -555,6 +556,14 @@ export interface AnalyticsTelemetryResponse {
         pageviews: number;
         uniqueVisitors: number;
         events: number;
+      }>;
+      hourly?: Array<{
+        hour: number;
+        time: string;
+        visits: number;
+        pageviews: number;
+        uniqueVisitors: number;
+        events?: number;
       }>;
       topPages: Array<{ url: string; hits: number }>;
       topEvents: Array<{ category: string; count: number }>;
